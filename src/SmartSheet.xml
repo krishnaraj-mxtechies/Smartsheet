@@ -1,0 +1,208 @@
+<?xml version="1.0" encoding="utf-8" ?>
+<widget id="mxtechies.smartsheet.SmartSheet" pluginWidget="true" needsEntityContext="true" offlineCapable="true"
+        supportedPlatform="Web"
+        xmlns="http://www.mendix.com/widget/1.0/" xmlns:xsi="http://www.w3.org/2001/XMLSchema-instance"
+        xsi:schemaLocation="http://www.mendix.com/widget/1.0/ ../node_modules/mendix/custom_widget.xsd">
+    <name>MX SmartSheet</name>
+    <description>Intelligent, Excel-like bulk data management for Mendix: inline editing, copy/paste, fill handle, validation, batch save, Excel/CSV import with reconciliation and export.</description>
+    <studioProCategory>Data controls</studioProCategory>
+    <studioCategory>Data Controls</studioCategory>
+    <helpUrl>https://github.com/krishnaraj-mxtechies/Smartsheet</helpUrl>
+    <properties>
+        <propertyGroup caption="General">
+            <propertyGroup caption="Data">
+                <property key="sheetTitle" type="textTemplate" required="false">
+                    <caption>Title</caption>
+                    <description>Title shown in the toolbar above the sheet.</description>
+                </property>
+                <property key="datasource" type="datasource" isList="true" required="true">
+                    <caption>Data source</caption>
+                    <description>The objects shown as rows in the sheet.</description>
+                </property>
+                <property key="keyAttribute" type="attribute" dataSource="datasource" required="false">
+                    <caption>Key attribute</caption>
+                    <description>Unique business key used to match imported rows to existing objects (reconciliation). Exported as the first column. If empty, imports match by row order.</description>
+                    <attributeTypes>
+                        <attributeType name="String" />
+                        <attributeType name="Integer" />
+                        <attributeType name="Long" />
+                        <attributeType name="AutoNumber" />
+                    </attributeTypes>
+                </property>
+                <property key="keyCaption" type="string" required="false" defaultValue="Key">
+                    <caption>Key column header</caption>
+                    <description>Header of the key column in exported and imported files.</description>
+                </property>
+            </propertyGroup>
+            <propertyGroup caption="Columns">
+                <property key="columns" type="object" isList="true" required="true">
+                    <caption>Columns</caption>
+                    <description>Columns of the sheet.</description>
+                    <properties>
+                        <propertyGroup caption="Column">
+                            <property key="attribute" type="attribute" dataSource="datasource" required="true">
+                                <caption>Attribute</caption>
+                                <description>Attribute shown and edited in this column.</description>
+                                <attributeTypes>
+                                    <attributeType name="String" />
+                                    <attributeType name="Integer" />
+                                    <attributeType name="Long" />
+                                    <attributeType name="Decimal" />
+                                    <attributeType name="Boolean" />
+                                    <attributeType name="DateTime" />
+                                    <attributeType name="Enum" />
+                                    <attributeType name="AutoNumber" />
+                                    <attributeType name="HashString" />
+                                </attributeTypes>
+                            </property>
+                            <property key="header" type="textTemplate" required="false">
+                                <caption>Header</caption>
+                                <description>Column header. Also used to map columns when importing files.</description>
+                            </property>
+                            <property key="width" type="integer" defaultValue="160">
+                                <caption>Width (px)</caption>
+                                <description>Initial column width in pixels. Users can resize columns.</description>
+                            </property>
+                            <property key="editable" type="boolean" defaultValue="true">
+                                <caption>Editable</caption>
+                                <description>Allow users to edit this column. Read-only attributes (security, AutoNumber) are never editable.</description>
+                            </property>
+                        </propertyGroup>
+                        <propertyGroup caption="Validation">
+                            <property key="required" type="boolean" defaultValue="false">
+                                <caption>Required</caption>
+                                <description>Reject empty values.</description>
+                            </property>
+                            <property key="minValue" type="string" required="false">
+                                <caption>Minimum</caption>
+                                <description>Minimum number for numeric columns, or minimum length for text columns.</description>
+                            </property>
+                            <property key="maxValue" type="string" required="false">
+                                <caption>Maximum</caption>
+                                <description>Maximum number for numeric columns, or maximum length for text columns.</description>
+                            </property>
+                            <property key="pattern" type="string" required="false">
+                                <caption>Pattern (regex)</caption>
+                                <description>Regular expression text values must match, for example ^[A-Z]{3}-\d{4}$</description>
+                            </property>
+                            <property key="validationMessage" type="textTemplate" required="false">
+                                <caption>Validation message</caption>
+                                <description>Custom message shown when a value fails validation.</description>
+                            </property>
+                        </propertyGroup>
+                    </properties>
+                </property>
+            </propertyGroup>
+        </propertyGroup>
+
+        <propertyGroup caption="Editing">
+            <propertyGroup caption="Save behaviour">
+                <property key="editMode" type="enumeration" defaultValue="batch">
+                    <caption>Edit mode</caption>
+                    <description>Batch: changes are tracked, highlighted and applied together with Save (with undo and discard). Immediate: every edit is written to the object at once.</description>
+                    <enumerationValues>
+                        <enumerationValue key="batch">Batch (Save / Discard)</enumerationValue>
+                        <enumerationValue key="immediate">Immediate</enumerationValue>
+                    </enumerationValues>
+                </property>
+                <property key="onRowChange" type="action" dataSource="datasource" required="false">
+                    <caption>On row change</caption>
+                    <description>Executed for each changed row: after every edit in immediate mode, or for every changed row on Save in batch mode. Typically a microflow or nanoflow that commits the object.</description>
+                </property>
+                <property key="onSaveComplete" type="action" required="false">
+                    <caption>On save complete</caption>
+                    <description>Executed once after a batch save has been applied.</description>
+                </property>
+                <property key="changeLogAttribute" type="attribute" required="false">
+                    <caption>Change log attribute</caption>
+                    <description>Optional unlimited String attribute of the context object. On save it receives a JSON audit of all changes (key, column, old value, new value).</description>
+                    <attributeTypes>
+                        <attributeType name="String" />
+                    </attributeTypes>
+                </property>
+            </propertyGroup>
+            <propertyGroup caption="Interaction">
+                <property key="allowFillHandle" type="boolean" defaultValue="true">
+                    <caption>Fill handle</caption>
+                    <description>Allow dragging the selection corner to copy values to neighbouring cells, like Excel.</description>
+                </property>
+                <property key="allowPaste" type="boolean" defaultValue="true">
+                    <caption>Paste from clipboard</caption>
+                    <description>Allow pasting ranges copied from Excel, Google Sheets or other sheets.</description>
+                </property>
+                <property key="enableSearch" type="boolean" defaultValue="true">
+                    <caption>Search box</caption>
+                    <description>Show a search box that filters the data source on all searchable text columns.</description>
+                </property>
+            </propertyGroup>
+        </propertyGroup>
+
+        <propertyGroup caption="Import / Export">
+            <propertyGroup caption="Export">
+                <property key="enableExportExcel" type="boolean" defaultValue="true">
+                    <caption>Export to Excel</caption>
+                    <description>Show the Excel (.xlsx) export button.</description>
+                </property>
+                <property key="enableExportCsv" type="boolean" defaultValue="true">
+                    <caption>Export to CSV</caption>
+                    <description>Show the CSV export button.</description>
+                </property>
+                <property key="exportFileName" type="string" required="false" defaultValue="SmartSheet">
+                    <caption>File name</caption>
+                    <description>File name (without extension) for exported files.</description>
+                </property>
+            </propertyGroup>
+            <propertyGroup caption="Import">
+                <property key="enableImport" type="boolean" defaultValue="true">
+                    <caption>Import from Excel / CSV</caption>
+                    <description>Allow users to import .xlsx or .csv files. Columns are matched by header, rows by key attribute; a preview of all changes is shown before anything is applied.</description>
+                </property>
+                <property key="unmatchedRowsAttribute" type="attribute" required="false">
+                    <caption>Unmatched rows attribute</caption>
+                    <description>Optional unlimited String attribute of the context object. Imported rows that match no existing object are written here as a JSON array, so a microflow can create them (for example with an import mapping).</description>
+                    <attributeTypes>
+                        <attributeType name="String" />
+                    </attributeTypes>
+                </property>
+                <property key="onUnmatchedRows" type="action" required="false">
+                    <caption>On unmatched rows</caption>
+                    <description>Executed after the unmatched rows JSON has been written.</description>
+                </property>
+            </propertyGroup>
+        </propertyGroup>
+
+        <propertyGroup caption="Appearance">
+            <propertyGroup caption="Layout">
+                <property key="height" type="integer" defaultValue="520">
+                    <caption>Height (px)</caption>
+                    <description>Height of the grid area in pixels.</description>
+                </property>
+                <property key="rowHeight" type="integer" defaultValue="34">
+                    <caption>Row height (px)</caption>
+                    <description>Height of each row in pixels.</description>
+                </property>
+                <property key="freezeColumns" type="integer" defaultValue="0">
+                    <caption>Frozen columns</caption>
+                    <description>Number of columns on the left that stay visible while scrolling horizontally.</description>
+                </property>
+                <property key="showRowNumbers" type="boolean" defaultValue="true">
+                    <caption>Row numbers</caption>
+                    <description>Show row numbers on the left.</description>
+                </property>
+                <property key="pageSize" type="integer" defaultValue="100">
+                    <caption>Rows per load</caption>
+                    <description>Rows fetched at a time. More rows load automatically while scrolling.</description>
+                </property>
+                <property key="accentColor" type="string" required="false" defaultValue="#264AE5">
+                    <caption>Accent color</caption>
+                    <description>Color used for selection and highlights (CSS color).</description>
+                </property>
+            </propertyGroup>
+            <propertyGroup caption="Common">
+                <systemProperty key="Name" />
+                <systemProperty key="TabIndex" />
+                <systemProperty key="Visibility" />
+            </propertyGroup>
+        </propertyGroup>
+    </properties>
+</widget>

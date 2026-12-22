@@ -1,0 +1,280 @@
+/* MX SmartSheet – scoped styles. All selectors are prefixed to avoid clashing with Atlas / app themes. */
+
+.mx-smartsheet {
+    display: flex;
+    flex-direction: column;
+    border: 1px solid rgba(10, 19, 48, 0.12);
+    border-radius: 6px;
+    background: #fff;
+    overflow: hidden;
+}
+
+.mx-smartsheet-toolbar {
+    display: flex;
+    flex-wrap: wrap;
+    align-items: center;
+    justify-content: space-between;
+    gap: 8px;
+    padding: 8px 12px;
+    border-bottom: 1px solid rgba(10, 19, 48, 0.12);
+    background: #fafbfc;
+}
+
+.mx-smartsheet-toolbar-left,
+.mx-smartsheet-toolbar-right,
+.mx-smartsheet-edit-actions {
+    display: flex;
+    flex-wrap: wrap;
+    align-items: center;
+    gap: 6px;
+}
+
+.mx-smartsheet-edit-actions {
+    margin-left: 6px;
+    padding-left: 8px;
+    border-left: 1px solid rgba(10, 19, 48, 0.12);
+}
+
+.mx-smartsheet-title {
+    margin: 0 8px 0 0;
+    font-size: 15px;
+    font-weight: 600;
+}
+
+.mx-smartsheet .mx-smartsheet-search {
+    width: 220px;
+    height: 32px;
+    padding: 4px 10px;
+}
+
+.mx-smartsheet .mx-smartsheet-btn {
+    height: 32px;
+    padding: 4px 12px;
+    font-size: 13px;
+    line-height: 1.4;
+}
+
+.mx-smartsheet-busy {
+    font-size: 12px;
+    color: #6c717e;
+}
+
+.mx-smartsheet-file {
+    display: none;
+}
+
+.mx-smartsheet-grid {
+    position: relative;
+    width: 100%;
+}
+
+.mx-smartsheet-statusbar {
+    display: flex;
+    flex-wrap: wrap;
+    gap: 16px;
+    padding: 6px 12px;
+    font-size: 12px;
+    color: #6c717e;
+    border-top: 1px solid rgba(10, 19, 48, 0.12);
+    background: #fafbfc;
+}
+
+.mx-smartsheet-status-error {
+    color: #b3261e;
+    font-weight: 600;
+}
+
+.mx-smartsheet-status-info {
+    color: #264ae5;
+}
+
+/* Cell editor overlay (Glide renders it into #portal) */
+.mx-smartsheet-portal {
+    position: fixed;
+    top: 0;
+    left: 0;
+    z-index: 10000;
+}
+
+.mx-smartsheet-enum-editor {
+    min-width: 100%;
+    max-height: 240px;
+    border: none;
+    outline: none;
+    font: inherit;
+    font-size: 13px;
+    background: #fff;
+}
+
+.mx-smartsheet-enum-editor option {
+    padding: 4px 8px;
+}
+
+/* Import dialog */
+.mx-smartsheet-modal-backdrop {
+    position: fixed;
+    inset: 0;
+    z-index: 10001;
+    display: flex;
+    align-items: center;
+    justify-content: center;
+    background: rgba(10, 19, 48, 0.45);
+}
+
+.mx-smartsheet-modal {
+    display: flex;
+    flex-direction: column;
+    width: min(880px, 94vw);
+    max-height: 88vh;
+    border-radius: 8px;
+    background: #fff;
+    box-shadow: 0 16px 48px rgba(10, 19, 48, 0.3);
+    outline: none;
+}
+
+.mx-smartsheet-modal-header,
+.mx-smartsheet-modal-footer {
+    padding: 14px 20px;
+}
+
+.mx-smartsheet-modal-header h4 {
+    margin: 0;
+    font-weight: 600;
+}
+
+.mx-smartsheet-modal-header {
+    border-bottom: 1px solid rgba(10, 19, 48, 0.12);
+}
+
+.mx-smartsheet-modal-footer {
+    display: flex;
+    justify-content: flex-end;
+    gap: 8px;
+    border-top: 1px solid rgba(10, 19, 48, 0.12);
+}
+
+.mx-smartsheet-modal-body {
+    padding: 16px 20px;
+    overflow: auto;
+}
+
+.mx-smartsheet-stats {
+    display: flex;
+    flex-wrap: wrap;
+    gap: 8px;
+    margin-bottom: 12px;
+}
+
+.mx-smartsheet-stat {
+    display: flex;
+    flex-direction: column;
+    min-width: 96px;
+    padding: 8px 12px;
+    border-radius: 6px;
+    background: #f3f4f7;
+}
+
+.mx-smartsheet-stat-value {
+    font-size: 20px;
+    font-weight: 600;
+}
+
+.mx-smartsheet-stat-label {
+    font-size: 12px;
+    color: #6c717e;
+}
+
+.mx-smartsheet-stat-info {
+    background: #e8edfd;
+}
+
+.mx-smartsheet-stat-warn {
+    background: #fff4cc;
+}
+
+.mx-smartsheet-stat-error {
+    background: #fdecec;
+}
+
+.mx-smartsheet-note {
+    font-size: 13px;
+    color: #4a4f5c;
+}
+
+.mx-smartsheet-alert {
+    font-size: 13px;
+}
+
+.mx-smartsheet-alert .btn-link {
+    padding: 0;
+    vertical-align: baseline;
+}
+
+.mx-smartsheet-preview {
+    max-height: 320px;
+    overflow: auto;
+    border: 1px solid rgba(10, 19, 48, 0.12);
+    border-radius: 6px;
+}
+
+.mx-smartsheet-preview table {
+    margin: 0;
+    font-size: 13px;
+}
+
+.mx-smartsheet-preview th {
+    position: sticky;
+    top: 0;
+    background: #f7f8fa;
+}
+
+.mx-smartsheet-old {
+    color: #6c717e;
+    text-decoration: line-through;
+}
+
+.mx-smartsheet-new {
+    color: #0b7a3e;
+    font-weight: 600;
+}
+
+.mx-smartsheet-issues {
+    margin-top: 12px;
+    font-size: 13px;
+}
+
+.mx-smartsheet-issues ul {
+    max-height: 160px;
+    overflow: auto;
+    color: #b3261e;
+}
+
+.mx-smartsheet-checkbox {
+    display: block;
+    margin-top: 12px;
+    font-weight: normal;
+}
+
+/* Studio Pro design-mode preview */
+.mx-smartsheet-preview-table {
+    width: 100%;
+    border-collapse: collapse;
+    font-size: 12px;
+}
+
+.mx-smartsheet-preview-table th,
+.mx-smartsheet-preview-table td {
+    padding: 6px 8px;
+    border: 1px solid rgba(10, 19, 48, 0.12);
+    text-align: left;
+    white-space: nowrap;
+}
+
+.mx-smartsheet-preview-table th {
+    background: #f7f8fa;
+    font-weight: 600;
+}
+
+.mx-smartsheet-preview-table td {
+    color: #9aa0ad;
+}
