@@ -7,7 +7,6 @@
     <description>Intelligent, Excel-like bulk data management for Mendix: inline editing, copy/paste, fill handle, validation, batch save, Excel/CSV import with reconciliation and export.</description>
     <studioProCategory>Data controls</studioProCategory>
     <studioCategory>Data Controls</studioCategory>
-    <helpUrl>https://github.com/krishnaraj-mxtechies/Smartsheet</helpUrl>
     <properties>
         <propertyGroup caption="General">
             <propertyGroup caption="Data">
@@ -40,7 +39,7 @@
                     <description>Columns of the sheet.</description>
                     <properties>
                         <propertyGroup caption="Column">
-                            <property key="attribute" type="attribute" dataSource="datasource" required="true">
+                            <property key="attribute" type="attribute" dataSource="../datasource" required="true">
                                 <caption>Attribute</caption>
                                 <description>Attribute shown and edited in this column.</description>
                                 <attributeTypes>

@@ -2,7 +2,7 @@
     "extends": "@mendix/pluggable-widgets-tools/configs/tsconfig.base.json",
     "compilerOptions": {
         "baseUrl": "./",
-        "types": []
+        "types": ["jest"]
     },
     "include": ["./src", "./typings"],
     "exclude": ["./node_modules", "./dist"]
