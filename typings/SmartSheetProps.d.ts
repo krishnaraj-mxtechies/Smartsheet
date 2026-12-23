@@ -4,11 +4,13 @@
  * @author Mendix Widgets Framework Team
  */
 import { CSSProperties } from "react";
-import { ActionValue, DynamicValue, EditableValue, ListValue, ListActionValue, ListAttributeValue } from "mendix";
+import { ActionValue, DynamicValue, EditableValue, FileValue, ListValue, ListActionValue, ListAttributeValue } from "mendix";
 import { Big } from "big.js";
 
+export type ModeEnum = "workbook" | "datasource";
+
 export interface ColumnsType {
-    attribute: ListAttributeValue<string | Big | boolean | Date>;
+    attribute?: ListAttributeValue<string | Big | boolean | Date>;
     header?: DynamicValue<string>;
     width: number;
     editable: boolean;
@@ -38,8 +40,18 @@ export interface SmartSheetContainerProps {
     class: string;
     style?: CSSProperties;
     tabIndex?: number;
+    mode: ModeEnum;
     sheetTitle?: DynamicValue<string>;
-    datasource: ListValue;
+    workbookFile?: DynamicValue<FileValue>;
+    allowOpenLocal: boolean;
+    allowEditing: boolean;
+    allowStructureChanges: boolean;
+    firstRowIsHeader: boolean;
+    maxFileSizeMb: number;
+    onWorkbookSaved?: ActionValue;
+    fileChunkAttribute?: EditableValue<string>;
+    onFileChunk?: ActionValue;
+    datasource?: ListValue;
     keyAttribute?: ListAttributeValue<string | Big>;
     keyCaption: string;
     columns: ColumnsType[];
@@ -54,8 +66,12 @@ export interface SmartSheetContainerProps {
     enableExportCsv: boolean;
     exportFileName: string;
     enableImport: boolean;
-    unmatchedRowsAttribute?: EditableValue<string>;
-    onUnmatchedRows?: ActionValue;
+    rowsPayloadAttribute?: EditableValue<string>;
+    onRowsBatch?: ActionValue;
+    onRowsComplete?: ActionValue;
+    batchSize: number;
+    sendRowsOnSave: boolean;
+    serverImportThreshold: number;
     height: number;
     rowHeight: number;
     freezeColumns: number;
@@ -75,7 +91,17 @@ export interface SmartSheetPreviewProps {
     readOnly: boolean;
     renderMode: "design" | "xray" | "structure";
     translate: (text: string) => string;
+    mode: ModeEnum;
     sheetTitle: string;
+    workbookFile: string;
+    allowOpenLocal: boolean;
+    allowEditing: boolean;
+    allowStructureChanges: boolean;
+    firstRowIsHeader: boolean;
+    maxFileSizeMb: number | null;
+    onWorkbookSaved: {} | null;
+    fileChunkAttribute: string;
+    onFileChunk: {} | null;
     datasource: {} | { caption: string } | { type: string } | null;
     keyAttribute: string;
     keyCaption: string;
@@ -91,8 +117,12 @@ export interface SmartSheetPreviewProps {
     enableExportCsv: boolean;
     exportFileName: string;
     enableImport: boolean;
-    unmatchedRowsAttribute: string;
-    onUnmatchedRows: {} | null;
+    rowsPayloadAttribute: string;
+    onRowsBatch: {} | null;
+    onRowsComplete: {} | null;
+    batchSize: number | null;
+    sendRowsOnSave: boolean;
+    serverImportThreshold: number | null;
     height: number | null;
     rowHeight: number | null;
     freezeColumns: number | null;

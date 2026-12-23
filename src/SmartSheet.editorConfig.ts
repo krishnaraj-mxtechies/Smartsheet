@@ -34,11 +34,47 @@ function hideProperties(groups: PropertyGroup[], keys: string[]): void {
 
 export function getProperties(values: SmartSheetPreviewProps, defaultProperties: Properties): Properties {
     const hidden: string[] = [];
+    const workbookKeys = [
+        "workbookFile",
+        "allowOpenLocal",
+        "allowEditing",
+        "allowStructureChanges",
+        "firstRowIsHeader",
+        "maxFileSizeMb",
+        "onWorkbookSaved",
+        "fileChunkAttribute",
+        "onFileChunk",
+        "sendRowsOnSave"
+    ];
+    const datasourceKeys = [
+        "datasource",
+        "keyAttribute",
+        "keyCaption",
+        "columns",
+        "editMode",
+        "onRowChange",
+        "onSaveComplete",
+        "changeLogAttribute",
+        "allowFillHandle",
+        "allowPaste",
+        "enableSearch",
+        "enableExportExcel",
+        "enableExportCsv",
+        "exportFileName",
+        "enableImport",
+        "pageSize",
+        "serverImportThreshold"
+    ];
+    if (values.mode === "workbook") {
+        hidden.push(...datasourceKeys);
+    } else {
+        hidden.push(...workbookKeys);
+    }
+    if (!values.rowsPayloadAttribute) {
+        hidden.push("onRowsBatch", "onRowsComplete", "batchSize", "sendRowsOnSave", "serverImportThreshold");
+    }
     if (values.editMode !== "batch") {
         hidden.push("onSaveComplete", "changeLogAttribute");
-    }
-    if (!values.enableImport) {
-        hidden.push("unmatchedRowsAttribute", "onUnmatchedRows");
     }
     if (!values.enableExportCsv && !values.enableExportExcel) {
         hidden.push("exportFileName");
@@ -56,6 +92,33 @@ function isNumber(text: string | null | undefined): boolean {
 
 export function check(values: SmartSheetPreviewProps): Problem[] {
     const errors: Problem[] = [];
+    if ((values.height ?? 520) < 120) {
+        errors.push({ property: "height", message: "Height must be at least 120 pixels." });
+    }
+    if (values.rowsPayloadAttribute && !values.onRowsBatch) {
+        errors.push({ property: "onRowsBatch", message: "Select the action that receives each batch of rows." });
+    }
+    if ((values.batchSize ?? 1000) < 10) {
+        errors.push({ property: "batchSize", message: "Rows per batch must be at least 10." });
+    }
+    if (values.mode === "workbook") {
+        if (!values.workbookFile && !values.allowOpenLocal) {
+            errors.push({
+                property: "workbookFile",
+                message: "Select the Excel file (a FileDocument attribute) or allow opening files from the computer."
+            });
+        }
+        if (values.fileChunkAttribute && !values.onFileChunk) {
+            errors.push({ property: "onFileChunk", message: "Select the action that receives each file chunk." });
+        }
+        if ((values.maxFileSizeMb ?? 50) < 1) {
+            errors.push({ property: "maxFileSizeMb", message: "Maximum file size must be at least 1 MB." });
+        }
+        return errors;
+    }
+    if (!values.datasource) {
+        errors.push({ property: "datasource", message: "Select a data source." });
+    }
     if (values.columns.length === 0) {
         errors.push({ property: "columns", message: "Add at least one column." });
     }
@@ -102,16 +165,7 @@ export function check(values: SmartSheetPreviewProps): Problem[] {
     if ((values.pageSize ?? 100) < 10) {
         errors.push({ property: "pageSize", message: "Rows per load must be at least 10." });
     }
-    if ((values.height ?? 520) < 120) {
-        errors.push({ property: "height", message: "Height must be at least 120 pixels." });
-    }
-    if (values.onUnmatchedRows && !values.unmatchedRowsAttribute) {
-        errors.push({
-            property: "unmatchedRowsAttribute",
-            severity: "warning",
-            message: "On unmatched rows is set, but no unmatched rows attribute is selected to receive the rows."
-        });
-    }
+
     if (values.enableImport && !values.keyAttribute) {
         errors.push({
             property: "keyAttribute",

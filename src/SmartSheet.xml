@@ -4,19 +4,72 @@
         xmlns="http://www.mendix.com/widget/1.0/" xmlns:xsi="http://www.w3.org/2001/XMLSchema-instance"
         xsi:schemaLocation="http://www.mendix.com/widget/1.0/ ../node_modules/mendix/custom_widget.xsd">
     <name>MX SmartSheet</name>
-    <description>Intelligent, Excel-like bulk data management for Mendix: inline editing, copy/paste, fill handle, validation, batch save, Excel/CSV import with reconciliation and export.</description>
+    <description>Smart Excel for Mendix: open, edit and save any Excel or CSV file (100k+ rows) in the browser, or edit entity data like a spreadsheet with import, export and batch transfer to microflows.</description>
     <studioProCategory>Data controls</studioProCategory>
     <studioCategory>Data Controls</studioCategory>
     <properties>
         <propertyGroup caption="General">
-            <propertyGroup caption="Data">
+            <propertyGroup caption="Mode">
+                <property key="mode" type="enumeration" defaultValue="workbook">
+                    <caption>Mode</caption>
+                    <description>Workbook: open, edit and save any Excel/CSV file without configuring columns. Data source: edit Mendix objects like a spreadsheet, with configured columns.</description>
+                    <enumerationValues>
+                        <enumerationValue key="workbook">Workbook (any Excel file)</enumerationValue>
+                        <enumerationValue key="datasource">Data source (entity grid)</enumerationValue>
+                    </enumerationValues>
+                </property>
                 <property key="sheetTitle" type="textTemplate" required="false">
                     <caption>Title</caption>
                     <description>Title shown in the toolbar above the sheet.</description>
                 </property>
-                <property key="datasource" type="datasource" isList="true" required="true">
+            </propertyGroup>
+            <propertyGroup caption="Workbook">
+                <property key="workbookFile" type="file" required="false">
+                    <caption>Excel file</caption>
+                    <description>The FileDocument holding the .xlsx or .csv file (usually the data view's object, a specialization of System.FileDocument). Saving writes the edited workbook back into this file.</description>
+                </property>
+                <property key="allowOpenLocal" type="boolean" defaultValue="true">
+                    <caption>Open from computer</caption>
+                    <description>Let users open an .xlsx or .csv file from their computer. Saving uploads it into the Excel file above.</description>
+                </property>
+                <property key="allowEditing" type="boolean" defaultValue="true">
+                    <caption>Allow editing</caption>
+                    <description>When off, the workbook is view-only.</description>
+                </property>
+                <property key="allowStructureChanges" type="boolean" defaultValue="true">
+                    <caption>Allow row/column changes</caption>
+                    <description>Let users insert and delete rows and columns, and sort.</description>
+                </property>
+                <property key="firstRowIsHeader" type="boolean" defaultValue="true">
+                    <caption>First row is header</caption>
+                    <description>Show the first row as column headers. Users can switch this in the sheet.</description>
+                </property>
+                <property key="maxFileSizeMb" type="integer" defaultValue="50">
+                    <caption>Maximum file size (MB)</caption>
+                    <description>Files larger than this are refused.</description>
+                </property>
+                <property key="onWorkbookSaved" type="action" required="false">
+                    <caption>On saved</caption>
+                    <description>Executed after the workbook was saved into the Excel file.</description>
+                </property>
+            </propertyGroup>
+            <propertyGroup caption="Workbook save fallback">
+                <property key="fileChunkAttribute" type="attribute" required="false">
+                    <caption>File chunk attribute</caption>
+                    <description>Only needed when the Mendix client cannot upload files directly. Unlimited String attribute of the context object; receives the saved file as base64 JSON chunks.</description>
+                    <attributeTypes>
+                        <attributeType name="String" />
+                    </attributeTypes>
+                </property>
+                <property key="onFileChunk" type="action" required="false">
+                    <caption>On file chunk</caption>
+                    <description>Executed for every file chunk. The last chunk has "last": true; then decode the joined base64 into the FileDocument (e.g. Community Commons Base64DecodeToFile).</description>
+                </property>
+            </propertyGroup>
+            <propertyGroup caption="Data source">
+                <property key="datasource" type="datasource" isList="true" required="false">
                     <caption>Data source</caption>
-                    <description>The objects shown as rows in the sheet.</description>
+                    <description>Data source mode: the objects shown as rows in the sheet.</description>
                 </property>
                 <property key="keyAttribute" type="attribute" dataSource="datasource" required="false">
                     <caption>Key attribute</caption>
@@ -34,7 +87,7 @@
                 </property>
             </propertyGroup>
             <propertyGroup caption="Columns">
-                <property key="columns" type="object" isList="true" required="true">
+                <property key="columns" type="object" isList="true" required="false">
                     <caption>Columns</caption>
                     <description>Columns of the sheet.</description>
                     <properties>
@@ -156,16 +209,37 @@
                     <caption>Import from Excel / CSV</caption>
                     <description>Allow users to import .xlsx or .csv files. Columns are matched by header, rows by key attribute; a preview of all changes is shown before anything is applied.</description>
                 </property>
-                <property key="unmatchedRowsAttribute" type="attribute" required="false">
-                    <caption>Unmatched rows attribute</caption>
-                    <description>Optional unlimited String attribute of the context object. Imported rows that match no existing object are written here as a JSON array, so a microflow can create them (for example with an import mapping).</description>
+            </propertyGroup>
+        </propertyGroup>
+
+        <propertyGroup caption="Batch transfer">
+            <propertyGroup caption="Send rows to the app">
+                <property key="rowsPayloadAttribute" type="attribute" required="false">
+                    <caption>Rows attribute</caption>
+                    <description>Unlimited String attribute of the context object. Receives rows as JSON, one batch at a time, so a microflow can store them (for example with an import mapping). Used for "Send rows" in workbook mode, and for large imports and unmatched rows in data source mode.</description>
                     <attributeTypes>
                         <attributeType name="String" />
                     </attributeTypes>
                 </property>
-                <property key="onUnmatchedRows" type="action" required="false">
-                    <caption>On unmatched rows</caption>
-                    <description>Executed after the unmatched rows JSON has been written.</description>
+                <property key="onRowsBatch" type="action" required="false">
+                    <caption>On batch</caption>
+                    <description>Executed for every batch after the rows attribute is set. The next batch is sent when this action has finished.</description>
+                </property>
+                <property key="onRowsComplete" type="action" required="false">
+                    <caption>On complete</caption>
+                    <description>Executed once after the last batch.</description>
+                </property>
+                <property key="batchSize" type="integer" defaultValue="1000">
+                    <caption>Rows per batch</caption>
+                    <description>Number of rows per batch.</description>
+                </property>
+                <property key="sendRowsOnSave" type="boolean" defaultValue="false">
+                    <caption>Send rows on save</caption>
+                    <description>Workbook mode: also send the rows of every sheet after each save.</description>
+                </property>
+                <property key="serverImportThreshold" type="integer" defaultValue="2000">
+                    <caption>Server import from (rows)</caption>
+                    <description>Data source mode: imported files with more rows than this are not compared in the browser; all rows are sent to the app in batches instead.</description>
                 </property>
             </propertyGroup>
         </propertyGroup>

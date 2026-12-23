@@ -1,7 +1,9 @@
-import ExcelJS from "exceljs";
 import Papa from "papaparse";
 import type { ObjectItem } from "mendix";
 import type { MxValue, SheetColumn } from "./types";
+import type { SheetEngineClient } from "../worker/client";
+import { dateToSerial } from "../xlsx/dates";
+import { CellValue, K_BOOL, K_DATE, K_EMPTY, K_NUM, K_STR } from "../xlsx/types";
 import { formatValue, parseCell, toExcel, toJson, valuesEqual } from "./valueCodec";
 
 /* ------------------------------------------------------------------ */
@@ -51,70 +53,58 @@ export function exportCsv(source: ExportSource, fileName: string): void {
     downloadBlob(new Blob(["\ufeff" + csv], { type: "text/csv;charset=utf-8" }), `${safeFileName(fileName)}.csv`);
 }
 
-function excelNumberFormat(column: SheetColumn): string | undefined {
-    if (column.kind === "date") {
-        return "yyyy-mm-dd hh:mm";
+function toCell(value: string | number | boolean | Date | null): CellValue {
+    if (value === null || value === undefined || value === "") {
+        return { k: K_EMPTY };
     }
-    if (column.kind === "number") {
-        return column.attribute.type === "Decimal" ? "#,##0.00########" : "0";
+    if (value instanceof Date) {
+        // Excel has no time zones: store the local wall-clock time
+        const wall = new Date(
+            Date.UTC(
+                value.getFullYear(),
+                value.getMonth(),
+                value.getDate(),
+                value.getHours(),
+                value.getMinutes(),
+                value.getSeconds()
+            )
+        );
+        return { k: K_DATE, n: dateToSerial(wall) };
     }
-    return undefined;
+    if (typeof value === "number") {
+        return Number.isFinite(value) ? { k: K_NUM, n: value } : { k: K_EMPTY };
+    }
+    if (typeof value === "boolean") {
+        return { k: K_BOOL, n: value ? 1 : 0 };
+    }
+    return { k: K_STR, s: value };
 }
 
-export async function exportExcel(source: ExportSource, fileName: string): Promise<void> {
+/** Writes the rows as .xlsx in the sheet engine (Web Worker), with header, widths and drop-down lists. */
+export async function exportExcel(source: ExportSource, fileName: string, client: SheetEngineClient): Promise<void> {
     const cols = exportColumns(source);
-    const workbook = new ExcelJS.Workbook();
-    workbook.creator = "MX SmartSheet";
-    workbook.created = new Date();
-    const sheet = workbook.addWorksheet(safeFileName(source.sheetName).slice(0, 31), {
-        views: [{ state: "frozen", ySplit: 1 }]
-    });
-
-    sheet.columns = cols.map(col => ({
-        header: col.title,
-        key: col.id,
-        width: Math.max(10, Math.round(col.width / 7)),
-        style: excelNumberFormat(col) ? { numFmt: excelNumberFormat(col) } : {}
-    }));
-
-    source.items.forEach(item => {
-        sheet.addRow(cols.map(col => toExcel(col, source.valueOf(item, col))));
-    });
-
-    const header = sheet.getRow(1);
-    header.font = { bold: true, color: { argb: "FFFFFFFF" } };
-    header.fill = { type: "pattern", pattern: "solid", fgColor: { argb: "FF264AE5" } };
-    header.alignment = { vertical: "middle" };
-    sheet.autoFilter = { from: { row: 1, column: 1 }, to: { row: 1, column: cols.length } };
-
-    // Drop-down lists for enumeration and boolean columns, so the file can be edited and re-imported safely
-    const lastRow = source.items.length + 1 + 200;
-    cols.forEach((col, i) => {
-        let list: string[] | undefined;
+    const rows: CellValue[][] = [cols.map(col => ({ k: K_STR, s: col.title } as CellValue))];
+    source.items.forEach(item => rows.push(cols.map(col => toCell(toExcel(col, source.valueOf(item, col))))));
+    const lists = cols.map(col => {
         if (col.kind === "enum") {
-            list = col.options.map(o => o.caption.replace(/"/g, "'"));
-        } else if (col.kind === "boolean") {
-            list = ["TRUE", "FALSE"];
+            return col.options.map(o => o.caption.replace(/"/g, "'"));
         }
-        const formula = list ? `"${list.join(",")}"` : undefined;
-        if (!formula || formula.length > 255) {
-            return;
-        }
-        for (let r = 2; r <= lastRow; r++) {
-            sheet.getCell(r, i + 1).dataValidation = {
-                type: "list",
-                allowBlank: true,
-                formulae: [formula],
-                showErrorMessage: true,
-                errorTitle: col.title,
-                error: `Choose one of: ${list!.join(", ")}`
-            };
-        }
+        return col.kind === "boolean" ? ["TRUE", "FALSE"] : undefined;
     });
-
-    const buffer = await workbook.xlsx.writeBuffer();
+    const { bytes } = await client.call({
+        type: "create",
+        sheets: [
+            {
+                name: safeFileName(source.sheetName).slice(0, 31),
+                header: true,
+                colWidths: cols.map(col => Math.max(10, Math.round(col.width / 7))),
+                lists,
+                rows
+            }
+        ]
+    });
     downloadBlob(
-        new Blob([buffer], { type: "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet" }),
+        new Blob([bytes as BlobPart], { type: "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet" }),
         `${safeFileName(fileName)}.xlsx`
     );
 }
@@ -133,53 +123,15 @@ function isEmptyRow(row: unknown[]): boolean {
     return row.every(v => v === null || v === undefined || (typeof v === "string" && v.trim() === ""));
 }
 
-async function readCsv(file: File): Promise<ParsedFile> {
-    const text = (await file.text()).replace(/^\ufeff/, "");
-    const result = Papa.parse<string[]>(text, { skipEmptyLines: "greedy" });
-    if (result.errors.length > 0 && result.data.length === 0) {
-        throw new Error(result.errors[0].message);
-    }
-    const [headers = [], ...rows] = result.data;
-    return { fileName: file.name, headers: headers.map(h => String(h).trim()), rows };
-}
-
-async function readExcel(file: File): Promise<ParsedFile> {
-    const workbook = new ExcelJS.Workbook();
-    await workbook.xlsx.load(await file.arrayBuffer());
-    const sheet = workbook.worksheets.find(ws => ws.actualRowCount > 0);
-    if (!sheet) {
-        return { fileName: file.name, headers: [], rows: [] };
-    }
-    const all: unknown[][] = [];
-    sheet.eachRow({ includeEmpty: false }, row => {
-        const values: unknown[] = [];
-        for (let c = 1; c <= sheet.columnCount; c++) {
-            values.push(row.getCell(c).value);
-        }
-        all.push(values);
-    });
-    const [headerRow = [], ...rows] = all.filter(r => !isEmptyRow(r));
-    const headers = headerRow.map(h => {
-        if (h && typeof h === "object" && "richText" in (h as object)) {
-            return (h as { richText: Array<{ text: string }> }).richText
-                .map(r => r.text)
-                .join("")
-                .trim();
-        }
-        return h === null || h === undefined ? "" : String(h).trim();
-    });
-    return { fileName: file.name, headers, rows };
-}
-
-export async function readSpreadsheetFile(file: File): Promise<ParsedFile> {
+/** Reads the first visible sheet of an .xlsx or .csv file in the sheet engine (Web Worker). */
+export async function readSpreadsheetFile(file: File, client: SheetEngineClient): Promise<ParsedFile> {
     const name = file.name.toLowerCase();
-    if (name.endsWith(".csv") || name.endsWith(".txt") || file.type === "text/csv") {
-        return readCsv(file);
+    if (!/\.(xlsx|xlsm|csv|txt)$/.test(name) && file.type !== "text/csv") {
+        throw new Error("Unsupported file type. Use an .xlsx or .csv file.");
     }
-    if (name.endsWith(".xlsx")) {
-        return readExcel(file);
-    }
-    throw new Error("Unsupported file type. Use an .xlsx or .csv file.");
+    const { table } = await client.call({ type: "table", bytes: await file.arrayBuffer(), fileName: file.name });
+    const rows = (table?.rows ?? []).filter(r => !isEmptyRow(r));
+    return { fileName: file.name, headers: table?.headers ?? [], rows };
 }
 
 /* ------------------------------------------------------------------ */

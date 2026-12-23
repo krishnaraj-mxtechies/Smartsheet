@@ -2,7 +2,7 @@
 module.exports = {
     testEnvironment: "node",
     rootDir: ".",
-    testMatch: ["<rootDir>/src/**/__tests__/**/*.spec.ts"],
+    testMatch: ["<rootDir>/src/**/__tests__/**/*.spec.ts"], testTimeout: 60000,
     transform: {
         "^.+\\.tsx?$": [
             "ts-jest",

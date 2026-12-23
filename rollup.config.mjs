@@ -1,3 +1,7 @@
+import { build } from "esbuild";
+import { dirname, join } from "node:path";
+import { fileURLToPath } from "node:url";
+
 /**
  * Extends the default Mendix pluggable widget build (picked up automatically by pluggable-widgets-tools).
  *
@@ -35,6 +39,39 @@ function cleanOutput(output) {
     return next;
 }
 
+/**
+ * 3. `import workerSource from "virtual:sheet-worker"` returns the Web Worker bundled by esbuild as
+ *    a string, so the widget can start it from a blob URL and still ship as a single file.
+ */
+function sheetWorkerPlugin(production) {
+    const id = "\0virtual:sheet-worker";
+    return {
+        name: "mx-smartsheet-worker",
+        resolveId(source) {
+            return source === "virtual:sheet-worker" ? id : null;
+        },
+        async load(source) {
+            if (source !== id) {
+                return null;
+            }
+            const entry = join(dirname(fileURLToPath(import.meta.url)), "src", "worker", "sheet.worker.ts");
+            const result = await build({
+                entryPoints: [entry],
+                bundle: true,
+                write: false,
+                format: "iife",
+                platform: "browser",
+                target: "es2019",
+                minify: production,
+                legalComments: "none",
+                metafile: true
+            });
+            Object.keys(result.metafile.inputs).forEach(file => this.addWatchFile(file));
+            return `export default ${JSON.stringify(result.outputFiles[0].text)};`;
+        }
+    };
+}
+
 export default args => {
     const configs = args.configDefaultConfig;
     return configs.map(config => {
@@ -44,6 +81,7 @@ export default args => {
         if (next.output) {
             next.output = Array.isArray(next.output) ? next.output.map(cleanOutput) : cleanOutput(next.output);
         }
+        next.plugins = [sheetWorkerPlugin(Boolean(args.configProduction)), ...(next.plugins || [])];
         next.onwarn = (warning, warn) => {
             const id = warning.id || warning.loc?.file || "";
             if (warning.code === "INVALID_ANNOTATION" && /node_modules/.test(id)) {
