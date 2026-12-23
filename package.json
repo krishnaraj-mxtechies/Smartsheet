@@ -30,7 +30,7 @@
     "test": "jest --config jest.config.js"
   },
   "devDependencies": {
-    "@mendix/pluggable-widgets-tools": "~10.21.2",
+    "@mendix/pluggable-widgets-tools": "~10.24.1",
     "@types/papaparse": "^5.5.3",
     "dictionary-en": "^4.0.0",
     "esbuild": "^0.25.12",
