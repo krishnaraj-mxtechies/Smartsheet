@@ -4,6 +4,7 @@ import { readCsv, readXlsx } from "../reader";
 import { createXlsx, identitySnapshot, writeCsv, writePatchedXlsx } from "../writer";
 import { formatSerial, parseIsoToSerial, serialToDate } from "../dates";
 import { K_BOOL, K_DATE, K_EMPTY, K_NUM, K_STR, ParsedSheet, ParsedWorkbook, SheetSnapshot } from "../types";
+import { WorkbookModel } from "../../workbook/model";
 
 function cell(wb: ParsedWorkbook, sheet: ParsedSheet, r: number, c: number): unknown {
     const col = sheet.columns[c];
@@ -92,7 +93,11 @@ describe("readXlsx", () => {
         expect(cell(workbook, s, 1, 4)).toBe("2024-01-15");
         expect(cell(workbook, s, 1, 5)).toBe(2.5);
         expect(cell(workbook, s, 3, 1)).toBe("Rich text");
-        expect(s.formulas.map(f => f[2])).toEqual(["<f>C2*2</f>", "<f>C3*2</f>"]);
+        expect(s.formulas).toEqual([
+            [1, 5, "C2*2"],
+            [2, 5, "C3*2"]
+        ]);
+        expect(s.merges).toEqual([{ r0: 5, c0: 0, r1: 5, c1: 1 }]);
         expect(s.colWidths[1]).toBe(30);
     });
 
@@ -113,7 +118,7 @@ describe("writePatchedXlsx", () => {
             ]
         };
         snap.order = Int32Array.from([0, 1, 2, 3, 4, 5, 6]);
-        const bytes = await writePatchedXlsx(files, workbook, [snap]);
+        const bytes = await writePatchedXlsx(files, workbook, { snapshots: [snap], newFormats: [], sheetOrder: [] });
 
         // our reader
         const again = (await readXlsx(bytes, "x.xlsx")).workbook;
@@ -139,21 +144,109 @@ describe("writePatchedXlsx", () => {
         expect(check.getWorksheet("Notes")!.getCell("A1").value).toBe("keep me");
     });
 
-    it("drops formulas and merges when rows are deleted or reordered", async () => {
+    it("moves formulas with their rows, recalculates them and keeps merges when rows are reordered", async () => {
         const { workbook, files } = await readXlsx(await excelJsFixture(), "products.xlsx");
-        const snap: SheetSnapshot = {
-            ...identitySnapshot(workbook.sheets[0], 0),
-            order: Int32Array.from([0, 2, 1, 3, 4]),
-            structureChanged: true
-        };
-        const bytes = await writePatchedXlsx(files, workbook, [snap]);
+        const m = new WorkbookModel(workbook);
+        m.moveRow(0, 2, 1);
+        m.setCells(0, [{ r: 2, c: 2, value: { k: K_NUM, n: 10 } }]);
+        const bytes = await writePatchedXlsx(files, workbook, m.saveRequest());
         const again = (await readXlsx(bytes, "x.xlsx")).workbook;
         const s = again.sheets[0];
         expect(cell(again, s, 1, 0)).toBe("P-2");
         expect(cell(again, s, 2, 0)).toBe("P-1");
-        expect(s.formulas).toHaveLength(0);
-        expect(cell(again, s, 1, 5)).toBe(6); // cached formula value kept as value
-        expect(strFromU8(unzipSync(bytes)["xl/worksheets/sheet1.xml"])).not.toContain("<mergeCell");
+        expect(s.formulas).toEqual([
+            [1, 5, "C2*2"],
+            [2, 5, "C3*2"]
+        ]);
+        expect(cell(again, s, 1, 5)).toBe(20); // recalculated in the editor
+        expect(s.merges).toEqual([{ r0: 5, c0: 0, r1: 5, c1: 1 }]);
+        const check = new ExcelJS.Workbook();
+        await check.xlsx.load(Buffer.from(bytes) as unknown as ArrayBuffer);
+        const ws = check.getWorksheet("Products")!;
+        expect((ws.getCell("F2").value as { formula: string; result: number }).result).toBe(20);
+    });
+
+    it("writes formats, sizes, hidden rows, merges, frozen panes and new sheets", async () => {
+        const { workbook, files } = await readXlsx(await excelJsFixture(), "products.xlsx");
+        const m = new WorkbookModel(workbook);
+        m.setFormats(0, [{ r: 1, c: 1 }], f => ({
+            ...f,
+            bold: true,
+            italic: true,
+            fontName: "Arial",
+            fontSize: 14,
+            color: "#C00000",
+            fill: "#FFFF00",
+            hAlign: "center",
+            vAlign: "top",
+            wrap: true,
+            bottom: { style: "double", color: "#0000FF" }
+        }));
+        m.setFormats(0, [{ r: 1, c: 2 }], f => ({ ...f, numFmtId: 164, numFmt: "0.000%" }));
+        m.setRowHeights(0, [2], 33);
+        m.setColWidths(0, [1], 40);
+        m.setRowsHidden(0, [3], true);
+        m.setColsHidden(0, [3], true);
+        m.merge(0, { r0: 7, c0: 0, r1: 8, c1: 2 }, true);
+        m.setFreeze(0, 1, 1);
+        const [g] = m.insertColumns(0, 6, 1);
+        m.setCells(0, [{ r: 1, c: g, formula: "SUM(C2:C3)" }]);
+        m.addSheet("Pivot", [[{ value: { k: K_STR, s: "Total" }, format: { numFmtId: 0, bold: true } }]]);
+        m.renameSheet(1, "Remarks");
+        const bytes = await writePatchedXlsx(files, workbook, m.saveRequest());
+
+        const again = (await readXlsx(bytes, "x.xlsx")).workbook;
+        expect(again.sheets.map(s => s.name)).toEqual(["Products", "Remarks", "Pivot"]);
+        const s = again.sheets[0];
+        const f = again.formats[s.columns[1].styles[1]];
+        expect(f).toMatchObject({
+            bold: true,
+            italic: true,
+            fontName: "Arial",
+            fontSize: 14,
+            color: "#C00000",
+            fill: "#FFFF00",
+            hAlign: "center",
+            vAlign: "top",
+            wrap: true
+        });
+        expect(f.bottom).toEqual({ style: "double", color: "#0000FF" });
+        expect(again.formats[s.columns[2].styles[1]].numFmt).toBe("0.000%");
+        expect(s.rowHeights).toContainEqual([2, 33]);
+        expect(s.colWidths[1]).toBe(40);
+        expect(s.hiddenRows).toEqual([3]);
+        expect(s.hiddenCols).toEqual([3]);
+        expect(s.merges).toContainEqual({ r0: 7, c0: 0, r1: 8, c1: 2 });
+        expect([s.freezeRows, s.freezeCols]).toEqual([1, 1]);
+        expect(s.formulas).toContainEqual([1, 6, "SUM(C2:C3)"]);
+        expect(cell(again, s, 1, 6)).toBe(4.25);
+        expect(cell(again, again.sheets[2], 0, 0)).toBe("Total");
+
+        const check = new ExcelJS.Workbook();
+        await check.xlsx.load(Buffer.from(bytes) as unknown as ArrayBuffer);
+        const ws = check.getWorksheet("Products")!;
+        expect(ws.getCell("B2").font).toMatchObject({ bold: true, italic: true, name: "Arial", size: 14 });
+        expect(ws.getCell("B2").fill).toMatchObject({ type: "pattern", pattern: "solid" });
+        expect(ws.getCell("B2").alignment).toMatchObject({ horizontal: "center", vertical: "top", wrapText: true });
+        expect(ws.getCell("C2").numFmt).toBe("0.000%");
+        expect(ws.getRow(3).height).toBe(33);
+        expect(ws.getColumn(2).width).toBe(40);
+        expect(ws.getRow(4).hidden).toBe(true);
+        expect(ws.views[0]).toMatchObject({ state: "frozen", xSplit: 1, ySplit: 1 });
+        expect(check.getWorksheet("Pivot")!.getCell("A1").font?.bold).toBe(true);
+        expect(check.getWorksheet("Remarks")!.getCell("A1").value).toBe("keep me");
+    });
+
+    it("deletes sheets from the package", async () => {
+        const { workbook, files } = await readXlsx(await excelJsFixture(), "products.xlsx");
+        const m = new WorkbookModel(workbook);
+        expect(m.deleteSheet(1)).toBeUndefined();
+        const bytes = await writePatchedXlsx(files, workbook, m.saveRequest());
+        const again = (await readXlsx(bytes, "x.xlsx")).workbook;
+        expect(again.sheets.map(s => s.name)).toEqual(["Products"]);
+        const check = new ExcelJS.Workbook();
+        await check.xlsx.load(Buffer.from(bytes) as unknown as ArrayBuffer);
+        expect(check.worksheets.map(w => w.name)).toEqual(["Products"]);
     });
 });
 

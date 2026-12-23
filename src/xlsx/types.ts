@@ -21,8 +21,47 @@ export interface ColumnData {
     nums: Float64Array;
     /** index into ParsedWorkbook.strings, -1 when not a string */
     strs: Int32Array;
-    /** cell style index (xf) from styles.xml */
+    /** cell format index (cellXfs) from styles.xml */
     styles: Uint16Array;
+}
+
+export interface BorderSide {
+    /** thin, medium, thick, dashed, dotted, double, hair, mediumDashed, ... */
+    style: string;
+    /** #RRGGBB */
+    color?: string;
+}
+
+/** A resolved cell format (one cellXfs entry). Colors are #RRGGBB. */
+export interface CellFormat {
+    numFmtId: number;
+    numFmt?: string;
+    fontName?: string;
+    fontSize?: number;
+    bold?: boolean;
+    italic?: boolean;
+    underline?: boolean;
+    strike?: boolean;
+    color?: string;
+    fill?: string;
+    left?: BorderSide;
+    right?: BorderSide;
+    top?: BorderSide;
+    bottom?: BorderSide;
+    /** general, left, center, right, fill, justify, centerContinuous, distributed */
+    hAlign?: string;
+    /** top, center, bottom, justify, distributed */
+    vAlign?: string;
+    wrap?: boolean;
+    indent?: number;
+}
+
+/** A rectangle of cells, 0-based, inclusive. */
+export interface CellRange {
+    r0: number;
+    c0: number;
+    r1: number;
+    c1: number;
 }
 
 export interface ParsedSheet {
@@ -35,10 +74,23 @@ export interface ParsedSheet {
     columns: ColumnData[];
     /** Column widths in Excel character units, by column index. */
     colWidths: number[];
-    /** Raw formula elements of formula cells: [row, col, "<f ...>...</f>"] */
+    /** Formula cells: [row, col, formula text without "="]. Shared formulas are expanded. */
     formulas: Array<[number, number, string]>;
-    /** Raw row attributes (ht, customHeight, hidden, s, ...) by row index. */
+    /** Raw row attributes we do not interpret (e.g. outline levels), by row index. */
     rowAttrs: Array<[number, string]>;
+    /** Custom row heights in points: [row, height]. */
+    rowHeights: Array<[number, number]>;
+    hiddenRows: number[];
+    hiddenCols: number[];
+    merges: CellRange[];
+    freezeRows: number;
+    freezeCols: number;
+    /** points */
+    defaultRowHeight: number;
+    /** characters */
+    defaultColWidth: number;
+    /** sheet shows grid lines */
+    showGrid: boolean;
 }
 
 export interface ParsedWorkbook {
@@ -49,6 +101,8 @@ export interface ParsedWorkbook {
     date1904: boolean;
     /** style indices whose number format is a date/time format */
     dateStyles: number[];
+    /** resolved cell formats, by cellXfs index */
+    formats: CellFormat[];
 }
 
 /** A cell value as plain data (used for edits and messages). */
@@ -60,16 +114,42 @@ export interface CellValue {
 
 export const EMPTY_CELL: CellValue = { k: K_EMPTY };
 
-/** What the main thread sends to the writer for one sheet. */
+/**
+ * What the main thread sends to the writer for one sheet. Physical indexes address cells of the
+ * original file (or allocated for new rows/columns); positions are 0-based places in the saved sheet.
+ */
 export interface SheetSnapshot {
     sheetIndex: number;
     name: string;
-    /** physical row indices in save order; values >= base rowCount are appended rows */
+    /** physical row indices in save order; values >= base rowCount are new rows */
     order: Int32Array;
-    /** physical column indices in save order; values >= base colCount are appended columns */
+    /** physical column indices in save order; values >= base colCount are new columns */
     colOrder: Int32Array;
-    /** edited cells: [physRow, physCol, kind, number, string] */
+    /** changed cell values (including computed formula results): [physRow, physCol, kind, number, string] */
     edits: Array<[number, number, CellKind, number, string | null]>;
+    /** changed cell formats: [physRow, physCol, formatIndex] */
+    styles: Array<[number, number, number]>;
+    /** every formula cell of the sheet: [physRow, physCol, text] */
+    formulas: Array<[number, number, string]>;
+    /** [position, points] */
+    rowHeights: Array<[number, number]>;
+    /** [position, characters] for every column that has a width */
+    colWidths: Array<[number, number]>;
+    hiddenRows: number[];
+    hiddenCols: number[];
+    merges: CellRange[];
+    freezeRows: number;
+    freezeCols: number;
     /** rows were deleted/reordered or columns deleted/reordered */
     structureChanged: boolean;
+}
+
+export interface SaveRequest {
+    snapshots: SheetSnapshot[];
+    /** formats added in the editor, starting at index base.formats.length */
+    newFormats: CellFormat[];
+    /** final sheet order and names; entries without a base sheet are new sheets */
+    sheetOrder: Array<{ index: number; name: string; hidden: boolean }>;
+    /** indexes of original sheets that were deleted */
+    deletedSheets?: number[];
 }

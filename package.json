@@ -1,7 +1,7 @@
 {
   "name": "mx-smartsheet",
   "widgetName": "SmartSheet",
-  "version": "2.0.0",
+  "version": "2.1.0",
   "description": "MX SmartSheet - intelligent, Excel-like bulk data management for Mendix",
   "copyright": "© MxTechies 2026. All rights reserved.",
   "author": "MxTechies",
@@ -32,6 +32,7 @@
   "devDependencies": {
     "@mendix/pluggable-widgets-tools": "~10.21.2",
     "@types/papaparse": "^5.5.3",
+    "dictionary-en": "^4.0.0",
     "esbuild": "^0.25.12",
     "exceljs": "^4.4.0"
   },
@@ -41,6 +42,7 @@
     "fflate": "^0.8.4",
     "lodash": "^4.18.1",
     "marked": "^4.3.0",
+    "nspell": "^2.1.5",
     "papaparse": "^5.7.2",
     "react-responsive-carousel": "^3.2.23",
     "zod": "~3.24.4"

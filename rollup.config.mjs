@@ -1,4 +1,5 @@
 import { build } from "esbuild";
+import { readFileSync } from "node:fs";
 import { dirname, join } from "node:path";
 import { fileURLToPath } from "node:url";
 
@@ -72,6 +73,31 @@ function sheetWorkerPlugin(production) {
     };
 }
 
+/**
+ * 4. The spelling dictionary (Hunspell en-US from dictionary-en) is shipped next to the widget as
+ *    assets/en.aff and assets/en.dic and loaded only when the user runs Spelling.
+ */
+function dictionaryAssetsPlugin() {
+    const root = dirname(fileURLToPath(import.meta.url));
+    return {
+        name: "mx-smartsheet-dictionary",
+        generateBundle(options) {
+            const out = (options.file || options.dir || "").replace(/\\/g, "/");
+            if (!/smartsheet\/SmartSheet\.m?js$/.test(out)) {
+                return;
+            }
+            const dir = join(root, "node_modules", "dictionary-en");
+            [
+                ["index.aff", "assets/en.aff"],
+                ["index.dic", "assets/en.dic"],
+                ["license", "assets/dictionary-en.license.txt"]
+            ].forEach(([from, to]) => {
+                this.emitFile({ type: "asset", fileName: to, source: readFileSync(join(dir, from)) });
+            });
+        }
+    };
+}
+
 export default args => {
     const configs = args.configDefaultConfig;
     return configs.map(config => {
@@ -81,7 +107,7 @@ export default args => {
         if (next.output) {
             next.output = Array.isArray(next.output) ? next.output.map(cleanOutput) : cleanOutput(next.output);
         }
-        next.plugins = [sheetWorkerPlugin(Boolean(args.configProduction)), ...(next.plugins || [])];
+        next.plugins = [sheetWorkerPlugin(Boolean(args.configProduction)), ...(next.plugins || []), dictionaryAssetsPlugin()];
         next.onwarn = (warning, warn) => {
             const id = warning.id || warning.loc?.file || "";
             if (warning.code === "INVALID_ANNOTATION" && /node_modules/.test(id)) {

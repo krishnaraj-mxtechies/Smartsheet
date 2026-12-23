@@ -2,8 +2,22 @@ import { strFromU8, Unzipped } from "fflate";
 import { unzip } from "./zip";
 import Papa from "papaparse";
 import { isDateFormat, parseIsoToSerial } from "./dates";
-import { ColumnData, K_BOOL, K_DATE, K_EMPTY, K_ERR, K_NUM, K_STR, ParsedSheet, ParsedWorkbook } from "./types";
-import { findTags, getAttr, textOf, unescapeXml } from "./xml";
+import { translateFormula } from "../formula/parse";
+import { parseStyles, parseTheme } from "./styles";
+import {
+    CellFormat,
+    CellRange,
+    ColumnData,
+    K_BOOL,
+    K_DATE,
+    K_EMPTY,
+    K_ERR,
+    K_NUM,
+    K_STR,
+    ParsedSheet,
+    ParsedWorkbook
+} from "./types";
+import { colIndexFromRef, findTags, getAttr, rowIndexFromRef, textOf, unescapeXml } from "./xml";
 
 /* ------------------------------------------------------------------ */
 /* Growable column storage                                             */
@@ -126,51 +140,89 @@ function parseSharedStrings(xml: string | undefined): string[] {
     return result;
 }
 
-function parseDateStyles(xml: string | undefined): number[] {
-    if (!xml) {
-        return [];
-    }
-    const custom = new Map<number, string>();
-    findTags(xml, "numFmt").forEach(tag => {
-        const id = Number(getAttr(tag, "numFmtId"));
-        const code = getAttr(tag, "formatCode");
-        if (Number.isFinite(id) && code !== undefined) {
-            custom.set(id, code);
-        }
-    });
-    const start = xml.indexOf("<cellXfs");
-    const end = xml.indexOf("</cellXfs>", start);
-    if (start < 0 || end < 0) {
-        return [];
-    }
+function dateStylesOf(formats: CellFormat[]): number[] {
     const dates: number[] = [];
-    findTags(xml, "xf", start, end).forEach((tag, index) => {
-        const id = Number(getAttr(tag, "numFmtId") ?? 0);
-        if (isDateFormat(id, custom.get(id))) {
+    formats.forEach((f, index) => {
+        if (isDateFormat(f.numFmtId, f.numFmt)) {
             dates.push(index);
         }
     });
     return dates;
 }
 
-function parseColWidths(xml: string): number[] {
-    const widths: number[] = [];
-    const start = xml.indexOf("<cols");
-    if (start < 0) {
-        return widths;
+interface SheetLayout {
+    colWidths: number[];
+    hiddenCols: number[];
+    freezeRows: number;
+    freezeCols: number;
+    defaultRowHeight: number;
+    defaultColWidth: number;
+    showGrid: boolean;
+    merges: CellRange[];
+}
+
+function parseRange(ref: string): CellRange | undefined {
+    const [a, b = a] = ref.split(":");
+    const r0 = rowIndexFromRef(a);
+    const c0 = colIndexFromRef(a);
+    const r1 = rowIndexFromRef(b);
+    const c1 = colIndexFromRef(b);
+    if ([r0, c0, r1, c1].some(v => !Number.isFinite(v) || v < 0)) {
+        return undefined;
     }
-    const end = xml.indexOf("</cols>", start);
-    findTags(xml, "col", start, end < 0 ? start : end).forEach(tag => {
+    return { r0: Math.min(r0, r1), c0: Math.min(c0, c1), r1: Math.max(r0, r1), c1: Math.max(c0, c1) };
+}
+
+function parseLayout(xml: string, dataStart: number, dataEnd: number): SheetLayout {
+    const head = dataStart < 0 ? xml.length : dataStart;
+    const widths: number[] = [];
+    const hiddenCols: number[] = [];
+    findTags(xml, "col", 0, head).forEach(tag => {
         const min = Number(getAttr(tag, "min"));
         const max = Math.min(Number(getAttr(tag, "max")), min + 500);
         const width = Number(getAttr(tag, "width"));
-        if (Number.isFinite(min) && Number.isFinite(max) && Number.isFinite(width)) {
-            for (let c = min; c <= max; c++) {
+        const hidden = getAttr(tag, "hidden");
+        if (!Number.isFinite(min) || !Number.isFinite(max)) {
+            return;
+        }
+        for (let c = min; c <= max; c++) {
+            if (Number.isFinite(width)) {
                 widths[c - 1] = width;
+            }
+            if (hidden === "1" || hidden === "true") {
+                hiddenCols.push(c - 1);
             }
         }
     });
-    return widths;
+    const format = findTags(xml, "sheetFormatPr", 0, head)[0] ?? "";
+    const view = findTags(xml, "sheetView", 0, head)[0] ?? "";
+    const pane = findTags(xml, "pane", 0, head)[0];
+    let freezeRows = 0;
+    let freezeCols = 0;
+    if (pane && /frozen/.test(getAttr(pane, "state") ?? "")) {
+        freezeRows = Math.floor(Number(getAttr(pane, "ySplit") ?? 0)) || 0;
+        freezeCols = Math.floor(Number(getAttr(pane, "xSplit") ?? 0)) || 0;
+    }
+    const merges: CellRange[] = [];
+    if (dataEnd >= 0) {
+        findTags(xml, "mergeCell", dataEnd).forEach(tag => {
+            const range = parseRange(getAttr(tag, "ref") ?? "");
+            if (range) {
+                merges.push(range);
+            }
+        });
+    }
+    const baseWidth = Number(getAttr(format, "baseColWidth") ?? 8);
+    return {
+        colWidths: widths,
+        hiddenCols,
+        freezeRows,
+        freezeCols,
+        defaultRowHeight: Number(getAttr(format, "defaultRowHeight") ?? 15) || 15,
+        defaultColWidth: Number(getAttr(format, "defaultColWidth") ?? baseWidth + 0.43) || 8.43,
+        showGrid: getAttr(view, "showGridLines") !== "0",
+        merges
+    };
 }
 
 /** Index of the next tag at or after p. */
@@ -201,7 +253,10 @@ export function parseSheetXml(
 ): ParsedSheet {
     const columns: ColumnBuilder[] = [];
     const formulas: Array<[number, number, string]> = [];
+    const shared = new Map<string, { text: string; row: number; col: number }>();
     const rowAttrs: Array<[number, string]> = [];
+    const rowHeights: Array<[number, number]> = [];
+    const hiddenRows: number[] = [];
     const sstIndex: Int32Array = new Int32Array(ctx.sst.length).fill(-1);
 
     const getColumn = (c: number): ColumnBuilder => {
@@ -245,20 +300,24 @@ export function parseSheetXml(
             if (row + 1 > rowCount) {
                 rowCount = row + 1;
             }
-            const extra = (
-                tag.indexOf(" ht=") < 0 &&
-                tag.indexOf(" hidden=") < 0 &&
-                tag.indexOf(" s=") < 0 &&
-                tag.indexOf(" customHeight=") < 0
-                    ? ""
-                    : tag
-            )
-                .replace(/^<row/, "")
-                .replace(/\/?>$/, "")
-                .replace(/\s(r|spans)="[^"]*"/g, "")
-                .trim();
-            if (extra) {
-                rowAttrs.push([row, extra]);
+            if (tag.length > 12) {
+                const ht = getAttr(tag, "ht");
+                const custom = getAttr(tag, "customHeight");
+                if (ht !== undefined && (custom === "1" || custom === "true")) {
+                    rowHeights.push([row, Number(ht)]);
+                }
+                const hidden = getAttr(tag, "hidden");
+                if (hidden === "1" || hidden === "true") {
+                    hiddenRows.push(row);
+                }
+                const extra = tag
+                    .replace(/^<row/, "")
+                    .replace(/\/?>$/, "")
+                    .replace(/\s(r|spans|ht|customHeight|hidden|dyDescent|x14ac:dyDescent)="[^"]*"/g, "")
+                    .trim();
+                if (extra) {
+                    rowAttrs.push([row, extra]);
+                }
             }
             p = tagEnd + 1;
             continue;
@@ -329,7 +388,20 @@ export function parseSheetXml(
                 if (ch === 102 && (ch2 === 62 || ch2 === 32 || ch2 === 47)) {
                     // <f>
                     const fEnd = childSelfClosing ? childEnd + 1 : xml.indexOf("</f>", childEnd) + 4;
-                    formulas.push([row, col, xml.slice(lt2, fEnd)]);
+                    const fTag = xml.slice(lt2, childEnd + 1);
+                    let text = childSelfClosing ? "" : unescapeXml(xml.slice(childEnd + 1, fEnd - 4));
+                    if (getAttr(fTag, "t") === "shared") {
+                        const si = getAttr(fTag, "si") ?? "";
+                        const master = shared.get(si);
+                        if (text) {
+                            shared.set(si, { text, row, col });
+                        } else if (master) {
+                            text = translateFormula(master.text, row - master.row, col - master.col);
+                        }
+                    }
+                    if (text) {
+                        formulas.push([row, col, text]);
+                    }
                     q = fEnd;
                 } else if (ch === 118 && (ch2 === 62 || ch2 === 32 || ch2 === 47)) {
                     // <v>
@@ -406,6 +478,7 @@ export function parseSheetXml(
         finished.push((columns[c] ?? new ColumnBuilder(0)).finish(rowCount));
     }
 
+    const layout = parseLayout(xml, dataStart, dataEnd);
     return {
         name: meta.name,
         path: meta.path,
@@ -413,9 +486,11 @@ export function parseSheetXml(
         rowCount,
         colCount,
         columns: finished,
-        colWidths: parseColWidths(xml),
         formulas,
-        rowAttrs
+        rowAttrs,
+        rowHeights,
+        hiddenRows,
+        ...layout
     };
 }
 
@@ -452,7 +527,9 @@ export async function readXlsx(bytes: Uint8Array, fileName: string): Promise<Xls
     const date1904 = date1904Attr === "1" || date1904Attr === "true";
 
     const sst = parseSharedStrings(readText(files, "xl/sharedStrings.xml"));
-    const dateStyles = parseDateStyles(readText(files, "xl/styles.xml"));
+    const themePath = Array.from(rels.values()).find(t => /theme\d*\.xml$/.test(t)) ?? "xl/theme/theme1.xml";
+    const { formats } = parseStyles(readText(files, "xl/styles.xml"), parseTheme(readText(files, themePath)));
+    const dateStyles = dateStylesOf(formats);
     const table = new StringTable();
     const ctx: SheetParseContext = { sst, table, dateStyles: new Set(dateStyles), date1904 };
 
@@ -477,7 +554,7 @@ export async function readXlsx(bytes: Uint8Array, fileName: string): Promise<Xls
     }
 
     return {
-        workbook: { format: "xlsx", fileName, sheets, strings: table.strings, date1904, dateStyles },
+        workbook: { format: "xlsx", fileName, sheets, strings: table.strings, date1904, dateStyles, formats },
         files
     };
 }
@@ -533,12 +610,22 @@ export function readCsv(text: string, fileName: string): ParsedWorkbook {
                 columns: builders.map(b => b.finish(rows.length)),
                 colWidths: [],
                 formulas: [],
-                rowAttrs: []
+                rowAttrs: [],
+                rowHeights: [],
+                hiddenRows: [],
+                hiddenCols: [],
+                merges: [],
+                freezeRows: 0,
+                freezeCols: 0,
+                defaultRowHeight: 15,
+                defaultColWidth: 8.43,
+                showGrid: true
             }
         ],
         strings: table.strings,
         date1904: false,
-        dateStyles: []
+        dateStyles: [],
+        formats: [DEFAULT_FORMAT]
     };
 }
 
@@ -561,13 +648,25 @@ export function emptyWorkbook(fileName: string, rows = 50, cols = 10): ParsedWor
                 columns: Array.from({ length: cols }, () => new ColumnBuilder(rows).finish(rows)),
                 colWidths: [],
                 formulas: [],
-                rowAttrs: []
+                rowAttrs: [],
+                rowHeights: [],
+                hiddenRows: [],
+                hiddenCols: [],
+                merges: [],
+                freezeRows: 0,
+                freezeCols: 0,
+                defaultRowHeight: 15,
+                defaultColWidth: 8.43,
+                showGrid: true
             }
         ],
         strings: [],
         date1904: false,
-        dateStyles: []
+        dateStyles: [],
+        formats: [DEFAULT_FORMAT]
     };
 }
+
+export const DEFAULT_FORMAT: CellFormat = { numFmtId: 0, fontName: "Calibri", fontSize: 11 };
 
 export { K_EMPTY };

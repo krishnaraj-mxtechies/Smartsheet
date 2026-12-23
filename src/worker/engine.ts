@@ -1,7 +1,8 @@
 import type { Unzipped } from "fflate";
 import { serialToDate } from "../xlsx/dates";
 import { emptyWorkbook, isCsvName, readCsv, readXlsx } from "../xlsx/reader";
-import { CellValue, K_BOOL, K_DATE, K_EMPTY, K_ERR, K_NUM, K_STR, ParsedWorkbook, SheetSnapshot } from "../xlsx/types";
+import { CellValue, K_BOOL, K_DATE, K_EMPTY, K_ERR, K_NUM, K_STR, ParsedWorkbook, SaveRequest } from "../xlsx/types";
+import { SpellChecker } from "./spell";
 import { createXlsx, writeCsv, writeNewXlsx, writePatchedXlsx } from "../xlsx/writer";
 
 /** Plain table, used by data source mode imports. */
@@ -23,7 +24,10 @@ export type EngineRequest =
     | { type: "ping" }
     | { type: "open"; bytes: ArrayBuffer; fileName: string }
     | { type: "new"; fileName: string }
-    | { type: "save"; snapshots: SheetSnapshot[]; format: "xlsx" | "csv" }
+    | { type: "save"; save: SaveRequest; format: "xlsx" | "csv" }
+    | { type: "spellInit"; affUrl: string; dicUrl: string }
+    | { type: "spellCheck"; words: string[] }
+    | { type: "spellSuggest"; word: string }
     | { type: "adopt" }
     | { type: "create"; sheets: PlainSheet[] }
     | { type: "table"; bytes: ArrayBuffer; fileName: string };
@@ -32,6 +36,7 @@ export interface EngineResult {
     workbook?: ParsedWorkbook;
     bytes?: Uint8Array;
     table?: PlainTable;
+    words?: string[];
 }
 
 function transferList(result: EngineResult): Transferable[] {
@@ -46,6 +51,7 @@ export class SheetEngine {
     private workbook?: ParsedWorkbook;
     private files?: Unzipped;
     private lastSaved?: { bytes: Uint8Array; format: "xlsx" | "csv" };
+    private readonly spell = new SpellChecker();
 
     async handle(req: EngineRequest): Promise<{ result: EngineResult; transfer: Transferable[] }> {
         const result = await this.run(req);
@@ -81,12 +87,12 @@ export class SheetEngine {
                 }
                 let bytes: Uint8Array;
                 if (req.format === "csv") {
-                    const snap = req.snapshots[0];
+                    const snap = req.save.snapshots[0];
                     bytes = new TextEncoder().encode(writeCsv(wb, snap));
                 } else if (this.files && wb.format === "xlsx") {
-                    bytes = await writePatchedXlsx(this.files, wb, req.snapshots);
+                    bytes = await writePatchedXlsx(this.files, wb, req.save);
                 } else {
-                    bytes = await writeNewXlsx(wb, req.snapshots);
+                    bytes = await writeNewXlsx(wb, req.save);
                 }
                 this.lastSaved = { bytes, format: req.format };
                 // hand out a copy; the original stays here for "adopt"
@@ -117,6 +123,13 @@ export class SheetEngine {
                         }))
                     )
                 };
+            case "spellInit":
+                await this.spell.init(req.affUrl, req.dicUrl);
+                return {};
+            case "spellCheck":
+                return { words: this.spell.misspelled(req.words) };
+            case "spellSuggest":
+                return { words: this.spell.suggest(req.word) };
             case "table":
                 return { table: await this.table(new Uint8Array(req.bytes), req.fileName) };
             default:

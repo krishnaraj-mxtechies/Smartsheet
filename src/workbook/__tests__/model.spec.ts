@@ -22,9 +22,8 @@ describe("workbook model", () => {
 
     it("keeps edits in an overlay and drops values equal to the file", () => {
         const m = model();
-        const s = m.sheets[0];
         m.setCells(0, [{ r: 1, c: 1, value: { k: K_NUM, n: 30 } }]);
-        expect(s.text(1, 1)).toBe("30");
+        expect(m.display(0, 1, 1).text).toBe("30");
         expect(m.dirty).toBe(true);
         expect(m.changeCount).toBe(1);
         m.setCells(0, [{ r: 1, c: 1, value: { k: K_NUM, n: 3 } }]);
@@ -34,7 +33,7 @@ describe("workbook model", () => {
     it("sorts, inserts and deletes rows without touching the header, with undo and redo", () => {
         const m = model();
         const s = m.sheets[0];
-        m.sortRows(0, 1, false, 1);
+        m.sortRows(0, [{ col: 1, desc: false }], 1);
         expect(Array.from(s.rowOrder)).toEqual([0, 2, 3, 1]);
         m.deleteRows(0, [3]);
         expect(Array.from(s.rowOrder)).toEqual([0, 2, 1]);
@@ -50,14 +49,13 @@ describe("workbook model", () => {
 
     it("moves and adds columns and writes the new layout", () => {
         const m = model();
-        const s = m.sheets[0];
         m.moveColumn(0, 2, 0);
         const added = m.insertColumn(0, 3);
         m.setCells(0, [
             { r: 0, c: added, value: { k: K_STR, s: "Note" } },
             { r: 2, c: added, value: { k: K_STR, s: "late" } }
         ]);
-        const out = writeCsv(m.workbook, s.snapshot()).replace(/^\ufeff/, "");
+        const out = writeCsv(m.workbook, m.snapshot(0)).replace(/^\ufeff/, "");
         expect(out.split(/\r?\n/)[0]).toBe("City,Name,Qty,Note");
         expect(out.split(/\r?\n/)[2]).toBe("Boston,Bravo,1,late");
     });
@@ -65,7 +63,7 @@ describe("workbook model", () => {
     it("filters rows by any visible text", () => {
         const m = model();
         const s = m.sheets[0];
-        const rows = filterRows(s, s.rowOrder.subarray(1), "bo");
+        const rows = filterRows(s, s.rowOrder.subarray(1), "bo", m);
         expect(Array.from(rows)).toEqual([2]);
     });
 });

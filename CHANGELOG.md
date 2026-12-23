@@ -3,6 +3,28 @@
 All notable changes to this widget are documented in this file. The format is based on
 [Keep a Changelog](https://keepachangelog.com/en/1.0.0/).
 
+## [2.1.0] - 2026-12-23
+
+### Added
+
+-   Excel-style ribbon (Home, Insert, Formulas, Data, Review, View), formula bar with name box, status bar with Sum /
+    Average / Count and zoom.
+-   Cell formatting: fonts, sizes, bold/italic/underline/strikethrough, font and fill colours, borders, horizontal and
+    vertical alignment, indent, wrap text, number formats, predefined cell styles. Read from and written to `.xlsx`.
+-   Merge & center, merge across, unmerge; freeze panes, top row and first column; hide and unhide rows and columns; row
+    heights and column widths (drag, exact value, AutoFit); zoom 10–400 %.
+-   Formulas: own evaluator with about 120 Excel functions, AutoSum, Insert Function, references that shift when rows
+    and columns are inserted, deleted, moved or sorted; formulas are saved with their calculated results.
+-   Column filters by value and condition, multi-level sort with type-aware labels, remove duplicates, Flash Fill,
+    PivotTable on a new sheet, find and replace across sheets, English spell check.
+-   Copy and paste within and between sheets keeps formulas and formats; fill handle continues number, date and text
+    series.
+-   Sheets: add, rename, delete, hide and unhide.
+
+### Changed
+
+-   Sorting, moving and deleting rows no longer turns formulas into values or drops merged cells.
+
 ## [2.0.0] - 2026-12-23
 
 ### Added

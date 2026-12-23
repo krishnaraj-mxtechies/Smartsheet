@@ -65,27 +65,44 @@ FileDocument. Without a file in the FileDocument, users can start a **New workbo
 
 ### What users can do
 
--   Switch sheets with the tabs at the bottom. Hidden sheets stay hidden.
--   Type to edit, Enter/Tab to move, copy and paste ranges from Excel (Ctrl+C / Ctrl+V), drag the fill handle, Delete to
-    clear. Typed values are recognized like in Excel: numbers, `1,234.5`, percentages, `TRUE`/`FALSE`, ISO dates
-    (`2024-03-01`, `2024-03-01 14:30`). Codes with leading zeros stay text.
--   Changed cells are highlighted. Undo/redo with Ctrl+Z / Ctrl+Y, save with Ctrl+S.
--   Column menu (▾ in the header): sort A→Z / Z→A, insert column left/right, delete column, rename column.
--   `+ Row`, `− Rows` (select rows by their row number, Shift-click for a range), `+ Column`, or the _New row_ line at
-    the end.
--   Search filters rows by any visible text.
--   Download saves the edited workbook to the user's computer.
+The workbook has an Excel-style ribbon (Home, Insert, Formulas, Data, Review, View), a formula bar with a name box,
+sheet tabs, and a status bar with Sum / Average / Count of the selection and a zoom slider.
+
+| Area             | Features                                                                                                                                                              |
+| ---------------- | --------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| Rows and columns | Insert above/below/left/right, delete, move (ribbon or drag a column header), hide and unhide                                                                         |
+| Sizes            | Drag column borders, set row height / column width exactly, AutoFit                                                                                                   |
+| Editing          | Type in a cell or in the formula bar, F2 / double click, Delete to clear, fill handle (series, dates)                                                                 |
+| Copy and paste   | Within and between sheets with formulas and formats; text and tables from Excel and other apps                                                                        |
+| Font             | Font (Calibri, Arial, Times New Roman, …), size, bold, italic, underline, strikethrough, font colour                                                                  |
+| Cell             | Fill colour, borders (all, outside, thick, double bottom, …), number formats, increase/decrease decimals                                                              |
+| Alignment        | Left/center/right, top/middle/bottom, indent, wrap text, merge & center, merge across, unmerge                                                                        |
+| Cell styles      | Good/Bad/Neutral, Input/Output/Calculation, Title, Headings, Total, Accents, Currency, Percent, …                                                                     |
+| Formulas         | `=` formulas with about 120 functions (SUM, AVERAGE, COUNT, IF, SUMIFS, VLOOKUP, XLOOKUP, TEXT, …), AutoSum, Insert Function; references shift when rows/columns move |
+| Data             | Column filters (values and conditions), sort A–Z / Z–A / smallest–largest / oldest–newest, multi-level sort, remove duplicates, Flash Fill (Ctrl+E)                   |
+| Analysis         | PivotTable on a new sheet (rows, optional columns, Sum/Count/Average/Min/Max)                                                                                         |
+| Review           | Find and replace (match case, whole cell, formulas, all sheets), spell check (English, F7)                                                                            |
+| View             | Zoom 10–400 % (also Ctrl + mouse wheel), freeze panes / top row / first column, gridlines, show formulas                                                              |
+| Sheets           | Add, rename (double click a tab), delete, hide, unhide                                                                                                                |
+
+Shortcuts: Ctrl+Z / Ctrl+Y undo and redo, Ctrl+S save, Ctrl+B / I / U, Ctrl+F find, Ctrl+H replace, Ctrl+E Flash Fill,
+Ctrl+Shift+L filter, Alt+= AutoSum, F7 spelling. Changed cells get a small corner mark until the workbook is saved.
+
+Limits: images and charts in a file are kept when saving but not shown; cells cannot hold pasted images. Formulas with
+functions the widget does not know show Excel's last calculated value and are recalculated by Excel. Merges are drawn
+across visible rows; rows of a merged range should not be filtered out.
 
 ### What is kept when saving
 
--   Sheets that were not edited are copied byte for byte.
--   On edited sheets: cell styles and number formats, column widths, row heights, frozen panes, merged cells,
-    conditional formatting, data validation, and formulas. Excel recalculates on open.
--   After rows are **sorted, deleted or moved**, or columns are deleted or moved on a sheet, cell references in that
-    sheet's formulas would point to the wrong cells. That sheet's formulas are then saved as their last calculated
-    value, and its merged cells and conditional formatting are dropped. Other sheets are not affected.
--   `.csv` files are saved as `.csv` (UTF-8 with BOM). `.xls` (Excel 97–2003) is not supported: save it as `.xlsx`
-    first.
+-   Sheets that were not changed are copied byte for byte.
+-   On changed sheets: values, formulas (written with their calculated result), fonts, fills, borders, alignment, number
+    formats, column widths, row heights, hidden rows and columns, merged cells and frozen panes.
+-   When rows or columns are sorted, moved, inserted or deleted, formula references are rewritten like Excel does,
+    including references from other sheets. Conditional formatting and data validation on such a sheet are dropped,
+    because their ranges would no longer match.
+-   New, renamed, hidden and deleted sheets are written to the workbook. Excel recalculates all formulas on open.
+-   `.csv` files are saved as `.csv` (UTF-8 with BOM), without formatting. `.xls` (Excel 97–2003) is not supported: save
+    it as `.xlsx` first.
 
 ### Saving on Mendix 10
 
@@ -190,7 +207,10 @@ src/
 ├── SmartSheet.tsx               mode switch
 ├── SmartSheet.editorConfig.ts   Studio Pro property visibility and consistency checks
 ├── SmartSheet.editorPreview.tsx Studio Pro design-mode preview
-├── workbook/                    workbook mode: WorkbookSheet (UI, save) and model (overlay, undo, sort)
+├── workbook/                    workbook mode: WorkbookSheet (grid, commands, save), model (overlay, formats,
+│                                formulas, undo), tools (filter, find, pivot, Flash Fill, duplicates), paint
+│                                (cell drawing), presets, ui/ (ribbon, dialogs, controls)
+├── formula/                     formula parser, reference shifting and evaluator
 ├── datasource/                  data source mode: DataSourceSheet
 ├── xlsx/                        streaming .xlsx/.csv reader, patching writer, zip, dates, XML helpers
 ├── worker/                      sheet engine, Web Worker entry and client (with main-thread fallback)
@@ -202,12 +222,14 @@ src/
 
 `rollup.config.mjs` extends the default Mendix build. It bundles `src/worker/sheet.worker.ts` with esbuild into a string
 (`virtual:sheet-worker`) so the worker ships inside the widget file. It also ignores one harmless warning from
-third-party packages and inlines Glide's dynamic import, so the widget stays a single file.
+third-party packages and inlines Glide's dynamic import, so the widget stays a single file. The English dictionary for
+spell check is copied from `dictionary-en` into the widget's `assets/` folder and loaded by the worker on first use.
 
 ## Libraries
 
-All runtime dependencies are MIT licensed. See [THIRD_PARTY_NOTICES.md](THIRD_PARTY_NOTICES.md). A full list of
-transitive licences is generated into `dependencies.txt` inside every `.mpk`.
+All runtime dependencies are MIT licensed; the bundled English dictionary is MIT and BSD licensed. See
+[THIRD_PARTY_NOTICES.md](THIRD_PARTY_NOTICES.md). A full list of transitive licences is generated into
+`dependencies.txt` inside every `.mpk`.
 
 ## License
 

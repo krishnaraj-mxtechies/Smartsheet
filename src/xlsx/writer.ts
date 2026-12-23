@@ -1,9 +1,11 @@
 import { strFromU8, strToU8, Unzipped } from "fflate";
 import { zip } from "./zip";
 import Papa from "papaparse";
-import { formatSerial } from "./dates";
+import { formatSerial, isDateFormat } from "./dates";
+import { appendFormats, DEFAULT_STYLES_XML } from "./styles";
 import {
     CellKind,
+    CellRange,
     CellValue,
     K_BOOL,
     K_DATE,
@@ -13,6 +15,7 @@ import {
     K_STR,
     ParsedSheet,
     ParsedWorkbook,
+    SaveRequest,
     SheetSnapshot
 } from "./types";
 import { colName, escapeXml } from "./xml";
@@ -21,34 +24,33 @@ import { colName, escapeXml } from "./xml";
 /* Cell access for a snapshot                                          */
 /* ------------------------------------------------------------------ */
 
-type CellGetter = (physRow: number, physCol: number) => CellValue & { style: number; edited: boolean };
+type CellGetter = (physRow: number, physCol: number) => CellValue & { style: number };
+
+const KEY = 16384;
 
 function snapshotGetter(base: ParsedWorkbook, sheet: ParsedSheet | undefined, snap: SheetSnapshot): CellGetter {
-    const edits = new Map<number, Map<number, CellValue>>();
-    snap.edits.forEach(([r, c, k, n, s]) => {
-        let row = edits.get(r);
-        if (!row) {
-            row = new Map();
-            edits.set(r, row);
-        }
-        row.set(c, { k, n, s: s ?? undefined });
-    });
+    const edits = new Map<number, CellValue>();
+    snap.edits.forEach(([r, c, k, n, s]) => edits.set(r * KEY + c, { k, n, s: s ?? undefined }));
+    const styles = new Map<number, number>();
+    (snap.styles ?? []).forEach(([r, c, st]) => styles.set(r * KEY + c, st));
     return (r, c) => {
         const inBase = !!sheet && r < sheet.rowCount && c < sheet.colCount;
-        const style = inBase ? sheet!.columns[c].styles[r] : 0;
-        const edited = edits.get(r)?.get(c);
+        const key = r * KEY + c;
+        const styleOverride = styles.get(key);
+        const style = styleOverride !== undefined ? styleOverride : inBase ? sheet!.columns[c].styles[r] : 0;
+        const edited = edits.get(key);
         if (edited) {
-            return { ...edited, style, edited: true };
+            return { ...edited, style };
         }
         if (!inBase) {
-            return { k: K_EMPTY, style: 0, edited: false };
+            return { k: K_EMPTY, style };
         }
         const col = sheet!.columns[c];
         const k = col.kinds[r] as CellKind;
         if (k === K_STR || k === K_ERR) {
-            return { k, s: base.strings[col.strs[r]], style, edited: false };
+            return { k, s: base.strings[col.strs[r]], style };
         }
-        return { k, n: col.nums[r], style, edited: false };
+        return { k, n: col.nums[r], style };
     };
 }
 
@@ -60,6 +62,7 @@ function identity(n: number): Int32Array {
     return a;
 }
 
+/** Snapshot of an unedited sheet. */
 export function identitySnapshot(sheet: ParsedSheet, sheetIndex: number): SheetSnapshot {
     return {
         sheetIndex,
@@ -67,6 +70,15 @@ export function identitySnapshot(sheet: ParsedSheet, sheetIndex: number): SheetS
         order: identity(sheet.rowCount),
         colOrder: identity(sheet.colCount),
         edits: [],
+        styles: [],
+        formulas: sheet.formulas,
+        rowHeights: sheet.rowHeights,
+        colWidths: sheet.colWidths.map((w, i) => [i, w] as [number, number]).filter(x => x[1] !== undefined),
+        hiddenRows: sheet.hiddenRows,
+        hiddenCols: sheet.hiddenCols,
+        merges: sheet.merges,
+        freezeRows: sheet.freezeRows,
+        freezeCols: sheet.freezeCols,
         structureChanged: false
     };
 }
@@ -82,6 +94,8 @@ function numberText(n: number): string | undefined {
     return String(n);
 }
 
+const VALID_ERRORS = new Set(["#NULL!", "#DIV/0!", "#VALUE!", "#REF!", "#NAME?", "#NUM!", "#N/A"]);
+
 function cellXml(
     ref: string,
     cell: CellValue,
@@ -91,10 +105,15 @@ function cellXml(
     dateStyles: Set<number>
 ): string {
     let s = style ? ` s="${style}"` : "";
+    const f = formula !== undefined ? `<f>${escapeXml(formula)}</f>` : "";
     switch (cell.k) {
         case K_NUM: {
             const v = numberText(cell.n ?? 0);
-            return v === undefined ? "" : `<c r="${ref}"${s}>${formula ?? ""}<v>${v}</v></c>`;
+            return v === undefined
+                ? f
+                    ? `<c r="${ref}"${s} t="e">${f}<v>#NUM!</v></c>`
+                    : ""
+                : `<c r="${ref}"${s}>${f}<v>${v}</v></c>`;
         }
         case K_DATE: {
             const v = numberText(cell.n ?? 0);
@@ -108,20 +127,25 @@ function cellXml(
                 }
                 s = ` s="${dateFallbackStyle}"`;
             }
-            return `<c r="${ref}"${s}>${formula ?? ""}<v>${v}</v></c>`;
+            return `<c r="${ref}"${s}>${f}<v>${v}</v></c>`;
         }
         case K_BOOL:
-            return `<c r="${ref}"${s} t="b">${formula ?? ""}<v>${cell.n ? 1 : 0}</v></c>`;
-        case K_ERR:
-            return `<c r="${ref}"${s} t="e">${formula ?? ""}<v>${escapeXml(cell.s ?? "#N/A")}</v></c>`;
+            return `<c r="${ref}"${s} t="b">${f}<v>${cell.n ? 1 : 0}</v></c>`;
+        case K_ERR: {
+            const code = VALID_ERRORS.has(cell.s ?? "") ? cell.s! : "#N/A";
+            return `<c r="${ref}"${s} t="e">${f}<v>${code}</v></c>`;
+        }
         case K_STR: {
             const text = escapeXml(cell.s ?? "");
-            if (formula) {
-                return `<c r="${ref}"${s} t="str">${formula}<v>${text}</v></c>`;
+            if (f) {
+                return `<c r="${ref}"${s} t="str">${f}<v>${text}</v></c>`;
             }
             return `<c r="${ref}"${s} t="inlineStr"><is><t xml:space="preserve">${text}</t></is></c>`;
         }
         default:
+            if (f) {
+                return `<c r="${ref}"${s}>${f}</c>`;
+            }
             return style ? `<c r="${ref}"${s}/>` : "";
     }
 }
@@ -136,14 +160,14 @@ function buildSheetData(
     base: ParsedWorkbook,
     sheet: ParsedSheet | undefined,
     snap: SheetSnapshot,
-    options: { keepFormulas: boolean; dateFallbackStyle?: number; dateStyles: Set<number> }
+    options: { dateFallbackStyle?: number; dateStyles: Set<number> }
 ): SheetDataResult {
     const get = snapshotGetter(base, sheet, snap);
     const rowAttrs = new Map<number, string>(sheet?.rowAttrs ?? []);
     const formulas = new Map<number, string>();
-    if (options.keepFormulas && sheet) {
-        sheet.formulas.forEach(([r, c, f]) => formulas.set(r * 16384 + c, f));
-    }
+    (snap.formulas ?? []).forEach(([r, c, f]) => formulas.set(r * KEY + c, f));
+    const heights = new Map<number, number>(snap.rowHeights ?? []);
+    const hidden = new Set(snap.hiddenRows ?? []);
     const parts: string[] = ["<sheetData>"];
     let lastRow = 0;
     let lastCol = 0;
@@ -156,12 +180,11 @@ function buildSheetData(
         for (let j = 0; j < snap.colOrder.length; j++) {
             const physCol = snap.colOrder[j];
             const cell = get(phys, physCol);
-            const formula = !cell.edited ? formulas.get(phys * 16384 + physCol) : undefined;
             const xml = cellXml(
                 colRefs[j] + rowNumber,
                 cell,
                 cell.style,
-                formula,
+                formulas.get(phys * KEY + physCol),
                 options.dateFallbackStyle,
                 options.dateStyles
             );
@@ -172,7 +195,15 @@ function buildSheetData(
                 }
             }
         }
-        const attrs = rowAttrs.get(phys);
+        let attrs = rowAttrs.get(phys) ?? "";
+        const ht = heights.get(i);
+        if (ht !== undefined) {
+            attrs += ` ht="${Math.round(ht * 100) / 100}" customHeight="1"`;
+        }
+        if (hidden.has(i)) {
+            attrs += ' hidden="1"';
+        }
+        attrs = attrs.trim();
         if (cells || attrs) {
             parts.push(`<row r="${rowNumber}"${attrs ? " " + attrs : ""}>${cells}</row>`);
             lastRow = rowNumber;
@@ -186,6 +217,24 @@ function dimensionRef(lastRow: number, lastCol: number): string {
     return lastRow === 0 || lastCol === 0 ? "A1" : `A1:${colName(lastCol - 1)}${lastRow}`;
 }
 
+function colsFromSnapshot(snap: SheetSnapshot): string {
+    const widths = new Map<number, number>(snap.colWidths ?? []);
+    const hidden = new Set(snap.hiddenCols ?? []);
+    const positions = new Set<number>([...widths.keys(), ...hidden]);
+    const cols = Array.from(positions)
+        .sort((a, b) => a - b)
+        .map(j => {
+            const w = widths.get(j);
+            return (
+                `<col min="${j + 1}" max="${j + 1}"` +
+                (w !== undefined ? ` width="${Math.round(w * 1000) / 1000}" customWidth="1"` : ' width="8.43"') +
+                (hidden.has(j) ? ' hidden="1"' : "") +
+                "/>"
+            );
+        });
+    return cols.length ? `<cols>${cols.join("")}</cols>` : "";
+}
+
 function colsXml(widths: number[], colOrder: Int32Array): string {
     const cols: string[] = [];
     colOrder.forEach((phys, j) => {
@@ -197,16 +246,94 @@ function colsXml(widths: number[], colOrder: Int32Array): string {
     return cols.length ? `<cols>${cols.join("")}</cols>` : "";
 }
 
-function isIdentity(order: Int32Array, length: number): boolean {
-    if (order.length !== length) {
-        return false;
-    }
-    for (let i = 0; i < order.length; i++) {
-        if (order[i] !== i) {
-            return false;
+function rangeRef(m: CellRange): string {
+    return `${colName(m.c0)}${m.r0 + 1}:${colName(m.c1)}${m.r1 + 1}`;
+}
+
+const AFTER_MERGES = [
+    "<phoneticPr",
+    "<conditionalFormatting",
+    "<dataValidations",
+    "<hyperlinks",
+    "<printOptions",
+    "<pageMargins",
+    "<pageSetup",
+    "<headerFooter",
+    "<rowBreaks",
+    "<colBreaks",
+    "<customProperties",
+    "<cellWatches",
+    "<ignoredErrors",
+    "<smartTags",
+    "<drawing",
+    "<legacyDrawing",
+    "<picture",
+    "<oleObjects",
+    "<controls",
+    "<webPublishItems",
+    "<tableParts",
+    "<extLst",
+    "</worksheet>"
+];
+
+function insertBeforeFirst(xml: string, markers: string[], insert: string, from = 0): string {
+    for (const m of markers) {
+        const at = xml.indexOf(m, from);
+        if (at >= 0) {
+            return xml.slice(0, at) + insert + xml.slice(at);
         }
     }
-    return true;
+    return xml + insert;
+}
+
+function paneXml(rows: number, cols: number): string {
+    if (rows <= 0 && cols <= 0) {
+        return "";
+    }
+    const active = rows > 0 && cols > 0 ? "bottomRight" : rows > 0 ? "bottomLeft" : "topRight";
+    return (
+        "<pane" +
+        (cols > 0 ? ` xSplit="${cols}"` : "") +
+        (rows > 0 ? ` ySplit="${rows}"` : "") +
+        ` topLeftCell="${colName(Math.max(0, cols))}${Math.max(0, rows) + 1}" activePane="${active}" state="frozen"/>` +
+        `<selection pane="${active}"/>`
+    );
+}
+
+function setPane(xml: string, rows: number, cols: number): string {
+    const pane = paneXml(rows, cols);
+    const viewAt = xml.indexOf("<sheetView");
+    const viewsAt = xml.indexOf("<sheetViews");
+    if (viewAt < 0 || viewsAt < 0) {
+        if (!pane) {
+            return xml;
+        }
+        const views = `<sheetViews><sheetView workbookViewId="0">${pane}</sheetView></sheetViews>`;
+        return insertBeforeFirst(xml, ["<sheetFormatPr", "<cols", "<sheetData"], views);
+    }
+    // first <sheetView ...> element (not <sheetViews>)
+    let at = viewAt;
+    while (at >= 0 && xml.charCodeAt(at + 10) === 115) {
+        at = xml.indexOf("<sheetView", at + 1);
+    }
+    if (at < 0) {
+        return xml;
+    }
+    const headEnd = xml.indexOf(">", at);
+    if (xml.charCodeAt(headEnd - 1) === 47) {
+        const head = xml.slice(at, headEnd - 1).trimEnd();
+        return (
+            xml.slice(0, at) +
+            (pane ? `${head}>${pane}</sheetView>` : xml.slice(at, headEnd + 1)) +
+            xml.slice(headEnd + 1)
+        );
+    }
+    const close = xml.indexOf("</sheetView>", headEnd);
+    const body = xml
+        .slice(headEnd + 1, close)
+        .replace(/<pane\b[^>]*\/>/g, "")
+        .replace(/<selection\b[^>]*\/>/g, "");
+    return xml.slice(0, headEnd + 1) + pane + body + xml.slice(close);
 }
 
 /* ------------------------------------------------------------------ */
@@ -216,14 +343,11 @@ function isIdentity(order: Int32Array, length: number): boolean {
 function patchSheetXml(
     xml: string,
     base: ParsedWorkbook,
-    sheet: ParsedSheet,
+    sheet: ParsedSheet | undefined,
     snap: SheetSnapshot,
     dateStyles: Set<number>
 ): string {
-    const columnsChanged = !isIdentity(snap.colOrder, sheet.colCount);
-    const keepFormulas = !snap.structureChanged;
     const data = buildSheetData(base, sheet, snap, {
-        keepFormulas,
         dateFallbackStyle: base.dateStyles[0],
         dateStyles
     });
@@ -231,7 +355,6 @@ function patchSheetXml(
     const start = xml.indexOf("<sheetData");
     let out: string;
     if (start < 0) {
-        // no sheetData: insert before </worksheet>
         const close = xml.lastIndexOf("</worksheet>");
         out = xml.slice(0, close) + data.xml + xml.slice(close);
     } else {
@@ -246,18 +369,33 @@ function patchSheetXml(
         `<dimension ref="${dimensionRef(data.lastRow, data.lastCol)}"/>`
     );
 
+    // columns: widths and hidden flags by position
+    out = out.replace(/<cols>[\s\S]*?<\/cols>|<cols\/>/, "");
+    const cols = colsFromSnapshot(snap);
+    if (cols) {
+        out = out.replace("<sheetData>", cols + "<sheetData>");
+    }
+
+    // merged cells
+    const merges = (snap.merges ?? []).filter(m => m.r1 > m.r0 || m.c1 > m.c0);
+    const mergeXml = merges.length
+        ? `<mergeCells count="${merges.length}">${merges
+              .map(m => `<mergeCell ref="${rangeRef(m)}"/>`)
+              .join("")}</mergeCells>`
+        : "";
+    if (/<mergeCells[\s\S]*?<\/mergeCells>/.test(out)) {
+        out = out.replace(/<mergeCells[\s\S]*?<\/mergeCells>/, mergeXml);
+    } else if (mergeXml) {
+        out = insertBeforeFirst(out, AFTER_MERGES, mergeXml, out.indexOf("</sheetData>"));
+    }
+
     if (snap.structureChanged) {
-        // merged ranges and conditional formats point at old cell positions
-        out = out.replace(/<mergeCells[\s\S]*?<\/mergeCells>/, "");
+        // these point at old cell positions
         out = out.replace(/<conditionalFormatting[\s\S]*?<\/conditionalFormatting>/g, "");
+        out = out.replace(/<dataValidations[\s\S]*?<\/dataValidations>/, "");
     }
-    if (columnsChanged) {
-        out = out.replace(/<cols>[\s\S]*?<\/cols>|<cols\/>/, "");
-        const cols = colsXml(sheet.colWidths, snap.colOrder);
-        if (cols) {
-            out = out.replace("<sheetData>", cols + "<sheetData>");
-        }
-    }
+
+    out = setPane(out, snap.freezeRows ?? 0, snap.freezeCols ?? 0);
     return out;
 }
 
@@ -294,30 +432,270 @@ function forceRecalc(files: Unzipped): void {
     files[path] = strToU8(xml);
 }
 
-/**
- * Writes an edited workbook. Only sheets with a snapshot are rewritten; every other part of the
- * original package (styles, other sheets, charts, images, defined names) is kept byte for byte.
- */
-export function writePatchedXlsx(
-    files: Unzipped,
-    base: ParsedWorkbook,
-    snapshots: SheetSnapshot[]
-): Promise<Uint8Array> {
-    const out: Unzipped = { ...files };
-    const dateStyles = new Set(base.dateStyles);
-    snapshots.forEach(snap => {
-        const sheet = base.sheets[snap.sheetIndex];
-        if (!sheet?.path || !out[sheet.path]) {
+const EMPTY_SHEET_XML =
+    '<?xml version="1.0" encoding="UTF-8" standalone="yes"?>' +
+    '<worksheet xmlns="http://schemas.openxmlformats.org/spreadsheetml/2006/main" xmlns:r="http://schemas.openxmlformats.org/officeDocument/2006/relationships">' +
+    '<dimension ref="A1"/><sheetViews><sheetView workbookViewId="0"/></sheetViews><sheetFormatPr defaultRowHeight="15"/>' +
+    '<sheetData/><pageMargins left="0.7" right="0.7" top="0.75" bottom="0.75" header="0.3" footer="0.3"/></worksheet>';
+
+const WS_TYPE = "http://schemas.openxmlformats.org/officeDocument/2006/relationships/worksheet";
+const WS_CT = "application/vnd.openxmlformats-officedocument.spreadsheetml.worksheet+xml";
+
+function quoteAttr(text: string): string {
+    return escapeXml(text);
+}
+
+/** Adds a worksheet part to the package and returns its path. */
+function addSheetPart(files: Unzipped, name: string, hidden: boolean): string {
+    let n = 1;
+    while (files[`xl/worksheets/sheet${n}.xml`]) {
+        n++;
+    }
+    const path = `xl/worksheets/sheet${n}.xml`;
+    files[path] = strToU8(EMPTY_SHEET_XML);
+
+    const relsPath = "xl/_rels/workbook.xml.rels";
+    let rels = files[relsPath]
+        ? strFromU8(files[relsPath])
+        : '<?xml version="1.0" encoding="UTF-8" standalone="yes"?><Relationships xmlns="http://schemas.openxmlformats.org/package/2006/relationships"></Relationships>';
+    let rid = 1;
+    while (rels.includes(`Id="rId${rid}"`)) {
+        rid++;
+    }
+    rels = rels.replace(
+        "</Relationships>",
+        `<Relationship Id="rId${rid}" Type="${WS_TYPE}" Target="worksheets/sheet${n}.xml"/></Relationships>`
+    );
+    files[relsPath] = strToU8(rels);
+
+    const ctPath = "[Content_Types].xml";
+    if (files[ctPath]) {
+        files[ctPath] = strToU8(
+            strFromU8(files[ctPath]).replace(
+                "</Types>",
+                `<Override PartName="/${path}" ContentType="${WS_CT}"/></Types>`
+            )
+        );
+    }
+
+    let wb = strFromU8(files["xl/workbook.xml"]);
+    const ids = Array.from(wb.matchAll(/sheetId="(\d+)"/g)).map(m => Number(m[1]));
+    const sheetId = (ids.length ? Math.max(...ids) : 0) + 1;
+    wb = wb.replace(
+        "</sheets>",
+        `<sheet name="${quoteAttr(name)}" sheetId="${sheetId}"${
+            hidden ? ' state="hidden"' : ""
+        } r:id="rId${rid}"/></sheets>`
+    );
+    files["xl/workbook.xml"] = strToU8(wb);
+    return path;
+}
+
+function ensureStyles(files: Unzipped): void {
+    if (files["xl/styles.xml"]) {
+        return;
+    }
+    files["xl/styles.xml"] = strToU8(DEFAULT_STYLES_XML);
+    const relsPath = "xl/_rels/workbook.xml.rels";
+    if (files[relsPath]) {
+        let rels = strFromU8(files[relsPath]);
+        let rid = 1;
+        while (rels.includes(`Id="rId${rid}"`)) {
+            rid++;
+        }
+        rels = rels.replace(
+            "</Relationships>",
+            `<Relationship Id="rId${rid}" Type="http://schemas.openxmlformats.org/officeDocument/2006/relationships/styles" Target="styles.xml"/></Relationships>`
+        );
+        files[relsPath] = strToU8(rels);
+    }
+    const ctPath = "[Content_Types].xml";
+    if (files[ctPath]) {
+        files[ctPath] = strToU8(
+            strFromU8(files[ctPath]).replace(
+                "</Types>",
+                '<Override PartName="/xl/styles.xml" ContentType="application/vnd.openxmlformats-officedocument.spreadsheetml.styles+xml"/></Types>'
+            )
+        );
+    }
+}
+
+function escapeRegExp(text: string): string {
+    return text.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
+}
+
+/** Removes original sheets from the package (descending order keeps localSheetId shifts simple). */
+function removeSheets(files: Unzipped, base: ParsedWorkbook, deleted: number[]): void {
+    if (!deleted.length || !files["xl/workbook.xml"]) {
+        return;
+    }
+    let wb = strFromU8(files["xl/workbook.xml"]);
+    const relsPath = "xl/_rels/workbook.xml.rels";
+    let rels = files[relsPath] ? strFromU8(files[relsPath]) : "";
+    const ctPath = "[Content_Types].xml";
+    let ct = files[ctPath] ? strFromU8(files[ctPath]) : "";
+    [...deleted]
+        .sort((a, b) => b - a)
+        .forEach(index => {
+            const sheet = base.sheets[index];
+            if (!sheet) {
+                return;
+            }
+            const tagRe = new RegExp(`<sheet\\b[^>]*name="${escapeRegExp(escapeXml(sheet.name))}"[^>]*/>`);
+            const tag = tagRe.exec(wb)?.[0];
+            if (!tag) {
+                return;
+            }
+            wb = wb.replace(tag, "");
+            const rid = /r:id="([^"]+)"/.exec(tag)?.[1];
+            if (rid) {
+                rels = rels.replace(new RegExp(`<Relationship\\b[^>]*Id="${escapeRegExp(rid)}"[^>]*/>`), "");
+            }
+            if (sheet.path) {
+                delete files[sheet.path];
+                const slash = sheet.path.lastIndexOf("/");
+                delete files[`${sheet.path.slice(0, slash)}/_rels/${sheet.path.slice(slash + 1)}.rels`];
+                ct = ct.replace(new RegExp(`<Override\\b[^>]*PartName="/${escapeRegExp(sheet.path)}"[^>]*/>`), "");
+            }
+            // sheet-scoped names: drop this sheet's, shift the ones after it
+            wb = wb.replace(/<definedName\b([^>]*)>([\s\S]*?)<\/definedName>/g, (whole, attrs: string) => {
+                const m = /localSheetId="(\d+)"/.exec(attrs);
+                if (!m) {
+                    return whole;
+                }
+                const id = Number(m[1]);
+                if (id === index) {
+                    return "";
+                }
+                return id > index ? whole.replace(`localSheetId="${id}"`, `localSheetId="${id - 1}"`) : whole;
+            });
+        });
+    wb = wb.replace(/<definedNames>\s*<\/definedNames>/, "");
+    wb = wb
+        .replace(/(<workbookView\b[^>]*?)\sactiveTab="\d+"/, "$1")
+        .replace(/(<workbookView\b[^>]*?)\sfirstSheet="\d+"/, "$1");
+    files["xl/workbook.xml"] = strToU8(wb);
+    if (rels) {
+        files[relsPath] = strToU8(rels);
+    }
+    if (ct) {
+        files[ctPath] = strToU8(ct);
+    }
+}
+
+/** Renames sheets and sets their visibility in workbook.xml. */
+function updateSheetEntries(files: Unzipped, base: ParsedWorkbook, order: SaveRequest["sheetOrder"]): void {
+    if (!files["xl/workbook.xml"]) {
+        return;
+    }
+    let wb = strFromU8(files["xl/workbook.xml"]);
+    order.forEach(entry => {
+        const sheet = base.sheets[entry.index];
+        if (!sheet || (sheet.name === entry.name && sheet.hidden === entry.hidden)) {
             return;
         }
-        const xml = strFromU8(out[sheet.path]);
-        out[sheet.path] = strToU8(patchSheetXml(xml, base, sheet, snap, dateStyles));
+        const re = new RegExp(`<sheet\\b[^>]*name="${escapeRegExp(escapeXml(sheet.name))}"[^>]*/>`);
+        wb = wb.replace(re, tag => {
+            let t = tag.replace(/name="[^"]*"/, `name="${quoteAttr(entry.name)}"`);
+            t = t.replace(/\sstate="[^"]*"/, "");
+            if (entry.hidden) {
+                t = t.replace(/\/>$/, ' state="hidden"/>');
+            }
+            return t;
+        });
     });
-    if (snapshots.length > 0) {
+    files["xl/workbook.xml"] = strToU8(wb);
+}
+
+/**
+ * Writes an edited workbook. Only sheets with a snapshot are rewritten; every other part of the
+ * original package (other sheets, charts, images, defined names) is kept byte for byte.
+ */
+export function writePatchedXlsx(files: Unzipped, base: ParsedWorkbook, req: SaveRequest): Promise<Uint8Array> {
+    const out: Unzipped = { ...files };
+    ensureStyles(out);
+    if (req.newFormats.length) {
+        out["xl/styles.xml"] = strToU8(appendFormats(strFromU8(out["xl/styles.xml"]), req.newFormats));
+    }
+    const allFormats = [...base.formats, ...req.newFormats];
+    const dateStyles = new Set<number>();
+    allFormats.forEach((f, i) => {
+        if (isDateFormat(f.numFmtId, f.numFmt)) {
+            dateStyles.add(i);
+        }
+    });
+    removeSheets(out, base, req.deletedSheets ?? []);
+    updateSheetEntries(out, base, req.sheetOrder);
+    req.snapshots.forEach(snap => {
+        const sheet = base.sheets[snap.sheetIndex];
+        let path = sheet?.path;
+        if (!sheet || !path || !out[path]) {
+            const entry = req.sheetOrder.find(e => e.index === snap.sheetIndex);
+            path = addSheetPart(out, entry?.name ?? snap.name, entry?.hidden ?? false);
+        }
+        const xml = strFromU8(out[path]);
+        out[path] = strToU8(patchSheetXml(xml, base, sheet?.path ? sheet : sheet ?? undefined, snap, dateStyles));
+    });
+    if (req.snapshots.length > 0) {
         removeCalcChain(out);
         forceRecalc(out);
     }
     return zip(out);
+}
+
+/** A minimal package with a workbook part and no sheets, for CSV files and new workbooks. */
+function emptyPackage(): Unzipped {
+    const files: Unzipped = {};
+    files["[Content_Types].xml"] = strToU8(
+        '<?xml version="1.0" encoding="UTF-8" standalone="yes"?>' +
+            '<Types xmlns="http://schemas.openxmlformats.org/package/2006/content-types">' +
+            '<Default Extension="rels" ContentType="application/vnd.openxmlformats-package.relationships+xml"/>' +
+            '<Default Extension="xml" ContentType="application/xml"/>' +
+            '<Override PartName="/xl/workbook.xml" ContentType="application/vnd.openxmlformats-officedocument.spreadsheetml.sheet.main+xml"/>' +
+            "</Types>"
+    );
+    files["_rels/.rels"] = strToU8(
+        '<?xml version="1.0" encoding="UTF-8" standalone="yes"?>' +
+            '<Relationships xmlns="http://schemas.openxmlformats.org/package/2006/relationships">' +
+            '<Relationship Id="rId1" Type="http://schemas.openxmlformats.org/officeDocument/2006/relationships/officeDocument" Target="xl/workbook.xml"/>' +
+            "</Relationships>"
+    );
+    files["xl/workbook.xml"] = strToU8(
+        '<?xml version="1.0" encoding="UTF-8" standalone="yes"?>' +
+            '<workbook xmlns="http://schemas.openxmlformats.org/spreadsheetml/2006/main" xmlns:r="http://schemas.openxmlformats.org/officeDocument/2006/relationships">' +
+            "<bookViews><workbookView/></bookViews><sheets></sheets></workbook>"
+    );
+    files["xl/_rels/workbook.xml.rels"] = strToU8(
+        '<?xml version="1.0" encoding="UTF-8" standalone="yes"?>' +
+            '<Relationships xmlns="http://schemas.openxmlformats.org/package/2006/relationships"></Relationships>'
+    );
+    return files;
+}
+
+/** Writes a parsed (CSV or new) workbook as a fresh .xlsx using snapshots for edited sheets. */
+export function writeNewXlsx(base: ParsedWorkbook, req: SaveRequest): Promise<Uint8Array> {
+    const files = emptyPackage();
+    ensureStyles(files);
+    const names = new Set<string>();
+    const sheets = base.sheets.map(sheet => ({ ...sheet, path: "" }));
+    const fresh: ParsedWorkbook = { ...base, sheets };
+    const order = req.sheetOrder.length
+        ? req.sheetOrder
+        : base.sheets.map((s, index) => ({ index, name: s.name, hidden: s.hidden }));
+    order.forEach(entry => {
+        const name = safeSheetName(entry.name, names);
+        const path = addSheetPart(files, name, entry.hidden);
+        if (sheets[entry.index]) {
+            sheets[entry.index].path = path;
+            sheets[entry.index].name = name;
+        }
+    });
+    const snapshots = order.map(
+        entry =>
+            req.snapshots.find(s => s.sheetIndex === entry.index) ??
+            identitySnapshot(base.sheets[entry.index], entry.index)
+    );
+    return writePatchedXlsx(files, fresh, { ...req, snapshots, sheetOrder: [] });
 }
 
 /* ------------------------------------------------------------------ */
@@ -495,22 +873,6 @@ export function createXlsx(sheets: NewSheetSpec[]): Promise<Uint8Array> {
         files[`xl/worksheets/sheet${i + 1}.xml`] = strToU8(newSheetXml(spec));
     });
     return zip(files);
-}
-
-/** Writes a parsed (CSV or new) workbook as a fresh .xlsx using snapshots for edited sheets. */
-export function writeNewXlsx(base: ParsedWorkbook, snapshots: SheetSnapshot[]): Promise<Uint8Array> {
-    const specs: NewSheetSpec[] = base.sheets.map((sheet, index) => {
-        const snap = snapshots.find(s => s.sheetIndex === index) ?? identitySnapshot(sheet, index);
-        const get = snapshotGetter(base, sheet, snap);
-        return {
-            name: snap.name || sheet.name,
-            rowCount: snap.order.length,
-            colCount: snap.colOrder.length,
-            getCell: (r, c) => get(snap.order[r], snap.colOrder[c]),
-            colWidths: Array.from(snap.colOrder, phys => sheet.colWidths[phys])
-        };
-    });
-    return createXlsx(specs);
 }
 
 /* ------------------------------------------------------------------ */
